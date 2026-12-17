@@ -148,6 +148,7 @@ dependencies = [
  "atelier-unity",
  "clap",
  "hex",
+ "serde",
  "serde_json",
  "sha2",
 ]

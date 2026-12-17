@@ -31,6 +31,11 @@ pub struct AtelierContext {
     pub assets: BTreeMap<String, Asset>,
     pub deps: BTreeMap<String, Vec<String>>,
     pub cards: Vec<CardEntry>,
+    pub style_faces: crate::cards::StyleFaces,
+    pub premium_art: BTreeMap<String, String>,
+    pub has_variants: std::collections::BTreeSet<i64>,
+    pub(crate) voice_resources: BTreeMap<i64, crate::cards::VoiceResource>,
+    pub(crate) card_resources: BTreeMap<i64, i64>,
     pub cache_dir: PathBuf,
     pub diagnostics: DiagnosticStore,
     pub master_recovery: MasterRecoveryReport,
@@ -80,6 +85,11 @@ impl AtelierContext {
             assets: BTreeMap::new(),
             deps: BTreeMap::new(),
             cards: vec![],
+            style_faces: BTreeMap::new(),
+            premium_art: BTreeMap::new(),
+            has_variants: Default::default(),
+            voice_resources: BTreeMap::new(),
+            card_resources: BTreeMap::new(),
             master_recovery: MasterRecoveryReport::default(),
         }
     }
@@ -127,7 +137,9 @@ impl AtelierContext {
             let index = open_index(&persistent, &cache)?;
             next.assets = index.assets;
             next.deps = index.material_deps;
-            next.cards = load_catalog(&fs::read(next.master_path()?)?)?;
+            let raw = fs::read(next.master_path()?)?;
+            next.cards = load_catalog(&raw)?;
+            crate::cards::configure(&mut next, &raw)?;
             next.cache_dir = cache.join(master_edits::persistent_key(&persistent)?);
             next.diagnostics.register_path(game);
             next.diagnostics.register_path(&persistent);

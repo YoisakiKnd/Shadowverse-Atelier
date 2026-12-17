@@ -66,6 +66,67 @@ fn with_line(data: &[u8], key: &str, text: &str) -> Result<Vec<u8>> {
     Ok(rename::write_text_labels(&master, rows)?)
 }
 #[test]
+fn card_rename_refreshes_catalog_and_restores_distinct_summon() -> Result<()> {
+    use atelier_core::cards::{modified_card_ids, rename_card_and_commit};
+    let tmp = tempfile::tempdir()?;
+    let mut ctx = connected(tmp.path(), SAMPLE)?;
+    let original = rename::card_name(SAMPLE, CARD)?;
+    assert_eq!(
+        rename_card_and_commit(&mut ctx, CARD, "新随从", false)?,
+        "新随从"
+    );
+    let card = ctx.cards.iter().find(|c| c.id == CARD).unwrap();
+    assert_eq!(card.catalog_names[0], "新随从");
+    assert_eq!(
+        ctx.cards.iter().find(|c| c.id == 86534930).unwrap().name,
+        "新随从"
+    );
+    assert_eq!(modified_card_ids(&ctx)?, [CARD]);
+    let before = fs::read(ctx.master_path()?)?;
+    assert!(rename_card_and_commit(&mut ctx, CARD, "<invalid>", false).is_err());
+    assert_eq!(fs::read(ctx.master_path()?)?, before);
+    assert_eq!(rename_card_and_commit(&mut ctx, CARD, "", true)?, original);
+    assert_eq!(
+        rename::summon_name(&fs::read(ctx.master_path()?)?)?,
+        rename::summon_name(SAMPLE)?
+    );
+    assert!(modified_card_ids(&ctx)?.is_empty());
+    assert!(read_state(&ctx)?.entries.is_empty());
+    Ok(())
+}
+
+#[test]
+fn numeric_variants_require_paired_headers_and_keep_sparse_group_ids() -> Result<()> {
+    use atelier_core::cards::{variant_faces, variant_resource};
+    let tmp = tempfile::tempdir()?;
+    let mut ctx = connected(tmp.path(), SAMPLE)?;
+    for suffix in [1, 2, 6, 7] {
+        for prefix in [
+            "Card/Header/log_",
+            "Assets/_Wizard2Resources/Card/Textures/",
+        ] {
+            ctx.assets.insert(
+                format!("{prefix}1073412{suffix:02}"),
+                atelier_master::index::Asset {
+                    path: "stub".into(),
+                    seed: 0,
+                },
+            );
+        }
+    }
+    let card = ctx.cards.iter().find(|c| c.id == CARD).unwrap();
+    let groups = variant_faces(&ctx, card)
+        .into_iter()
+        .map(|f| (f.variant, f.state))
+        .collect::<Vec<_>>();
+    assert_eq!(groups, [(0, 0), (0, 1), (3, 0), (3, 1)]);
+    assert!(variant_resource(&ctx, card, 0).is_err());
+    assert!(variant_resource(&ctx, card, 1).is_err());
+    assert_eq!(variant_resource(&ctx, card, 3)?, 107341206);
+    Ok(())
+}
+
+#[test]
 fn all_kinds_replay_and_preserve_new_rows() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let raw = with_line(SAMPLE, "01", "旧台词")?;

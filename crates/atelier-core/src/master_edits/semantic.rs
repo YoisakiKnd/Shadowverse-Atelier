@@ -7,7 +7,7 @@ use atelier_master::{
     catalog::CardEntry,
     master_memory::MasterMemory,
     rename,
-    schema::{CardResourceMaster, CardStyleResource, MasterTextLabel},
+    schema::MasterTextLabel,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,69 +71,30 @@ struct Face {
     target: Target,
 }
 // Only unevolved faces own editable coordinates. Numeric alternates precede styles.
-fn faces(ctx: &AtelierContext, raw: &[u8], card: &CardEntry) -> Result<Vec<Face>> {
-    let mut result = vec![Face {
-        group: 0,
-        art: card.art.clone(),
-        target: Target::Card(card.id),
-    }];
-    let available = |art: &str| {
-        ctx.assets
-            .contains_key(&format!("Assets/_Wizard2Resources/Card/Textures/{art}"))
-            || ctx.assets.contains_key(&format!("Card/Materials/{art}_M"))
-    };
-    let mut group = 0;
-    if let Some(prefix) = card.art.strip_suffix("00") {
-        let header = |n| {
-            ctx.assets
-                .contains_key(&format!("Card/Header/log_{prefix}{n:02}"))
-        };
-        for n in (2..100).step_by(2) {
-            if header(n) && (!header(1) || header(n + 1)) {
-                let art = format!("{prefix}{n:02}");
-                if available(&art) {
-                    group = n / 2;
-                    result.push(Face {
-                        group,
-                        target: Target::Resource(art.parse()?),
-                        art,
-                    });
-                }
-            }
-        }
-    }
-    let master = MasterMemory::parse(raw)?;
-    if master.toc().contains_key(CardStyleResource::TABLE) {
-        let resources: BTreeMap<_, _> = CardResourceMaster::read(&master)?
-            .into_iter()
-            .map(|r| (r.id, r.art_name()))
-            .collect();
-        let styles: BTreeMap<_, _> = CardStyleResource::read(&master)?
-            .into_iter()
-            .filter(|r| r.card == card.id)
-            .map(|r| (r.style, r.resource))
-            .collect();
-        for rid in styles.into_values() {
-            if let Some(art) = resources.get(&rid) {
-                if available(art) && !result.iter().any(|f| f.art == *art) {
-                    group += 1;
-                    result.push(Face {
-                        group,
-                        art: art.clone(),
-                        target: Target::Resource(rid),
-                    });
-                }
-            }
-        }
-    }
-    Ok(result)
+fn faces(ctx: &AtelierContext, card: &CardEntry) -> Result<Vec<Face>> {
+    crate::cards::variant_faces(ctx, card)
+        .into_iter()
+        .filter(|f| f.state == 0)
+        .map(|f| {
+            let target = if f.variant == 0 {
+                Target::Card(card.id)
+            } else {
+                Target::Resource(f.resource_id()?)
+            };
+            Ok(Face {
+                group: f.variant,
+                art: f.art,
+                target,
+            })
+        })
+        .collect()
 }
 
 // Python serializes float32 coordinates as their exact double-precision values.
 fn coords(data: &[u8], target: Target) -> Result<Value> {
     Ok(json!(battle_field::fields(data, target)?.map(f64::from)))
 }
-pub(super) fn differences(
+pub(crate) fn differences(
     ctx: &AtelierContext,
     owner: &str,
     old: &[u8],
@@ -178,7 +139,7 @@ pub(super) fn differences(
             );
         }
         if card.typ == 1 {
-            for face in faces(ctx, new, card)? {
+            for face in faces(ctx, card)? {
                 add(
                     EditKind::Field,
                     coords(old, face.target)?,
@@ -198,7 +159,7 @@ enum Binding {
     Home(u64),
 }
 impl Binding {
-    fn resolve(ctx: &AtelierContext, data: &[u8], entry: &MasterEditEntry) -> Result<Self> {
+    fn resolve(ctx: &AtelierContext, entry: &MasterEditEntry) -> Result<Self> {
         if entry.kind == EditKind::HomeText {
             return Ok(Self::Home(home_id(&entry.owner).context("主界面编号无效")?));
         }
@@ -215,7 +176,7 @@ impl Binding {
             }
             EditKind::Field => {
                 let art = entry.art.as_deref().context("缺少取景对应卡面")?;
-                let face = faces(ctx, data, card)?
+                let face = faces(ctx, card)?
                     .into_iter()
                     .find(|f| f.art == art)
                     .with_context(|| format!("当前版本缺少取景对应卡面 {art}"))?;
@@ -277,7 +238,7 @@ pub(super) fn replay(
     official: &mut Vec<u8>,
     force: bool,
 ) -> Result<bool> {
-    let binding = Binding::resolve(ctx, patched, entry)?;
+    let binding = Binding::resolve(ctx, entry)?;
     let actual = binding.value(patched, entry)?;
     let guard = (!force).then_some(&*entry);
     if actual == entry.after {

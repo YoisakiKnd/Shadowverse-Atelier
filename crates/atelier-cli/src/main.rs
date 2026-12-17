@@ -1,4 +1,5 @@
 //! 离线资源编辑与差分验证入口。
+mod card;
 mod pack;
 mod tex;
 mod unity;
@@ -24,6 +25,9 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// 卡牌目录、槽位与原子编辑
+    #[command(subcommand)]
+    Card(card::Card),
     /// 加解密影之工坊配置包
     #[command(subcommand)]
     Pack(pack::Pack),
@@ -128,6 +132,7 @@ fn inspect(data: &[u8]) -> atelier_master::Result<serde_json::Value> {
 }
 fn run(matches: &clap::ArgMatches) -> Result<(), Box<dyn std::error::Error>> {
     match Args::from_arg_matches(matches)?.command {
+        Command::Card(card) => card.run()?,
         Command::Pack(pack) => pack.run()?,
         Command::Tex(tex) => tex.run()?,
         Command::Unity(unity) => unity.run()?,

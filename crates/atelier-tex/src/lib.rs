@@ -62,6 +62,17 @@ fn validate(image: &RgbaImage) -> Result<()> {
     check_length(image.as_raw().len(), (w * h * 4) as usize)
 }
 
+/// Pillow-compatible Lanczos3 filtering with premultiplied alpha.
+pub fn resize_lanczos3(src: &RgbaImage, width: u32, height: u32) -> Result<RgbaImage> {
+    validate(src)?;
+    validate_size(width, height)?;
+    validate_size(width, src.height())?;
+    if src.dimensions() == (width, height) {
+        return Ok(src.clone());
+    }
+    Ok(resample::downsample(src, width, height))
+}
+
 pub fn read_png(bytes: &[u8]) -> Result<RgbaImage> {
     if bytes.len() > MAX_BYTES {
         return Err(Error::TooLarge);

@@ -68,7 +68,7 @@ def align(data, n):
     data.extend(bytes(-len(data) % n))
 
 
-def cab(objects, externals, dual):
+def cab(objects, externals, dual, body_writer=body):
     meta = bytearray(VERSION.encode() + b"\0" + pack("<i?i", 5, True, len(objects)))
     bodies = []
     for pid, class_id, name in objects:
@@ -80,7 +80,7 @@ def cab(objects, externals, dual):
         writer = EndianBinaryWriter(endian="<")
         node.dump_blob(writer, 22)
         meta.extend(pack("<i?h16x", class_id, False, -1) + writer.bytes + pack("<i", 0))
-        bodies.append((pid, body(node, name, dual)))
+        bodies.append((pid, body_writer(node, name, dual)))
     data = bytearray()
     meta.extend(pack("<i", len(bodies)))
     for index, (pid, raw) in enumerate(bodies):
@@ -109,6 +109,10 @@ def fixture(dual):
     files = [(ROOT, 4, cab(objects, externals, dual)), (STREAM, 0, RESOURCE)]
     if dual:
         files.append((OTHER, 4, cab([(1, 142, "second"), (7, 28, "pixels")], [], True)))
+    return archive(files)
+
+
+def archive(files):
     data = b"".join(raw for _, _, raw in files)
     info = bytearray(pack(">16xIIIHI", 1, len(data), len(data), 0, len(files)))
     offset = 0

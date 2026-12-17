@@ -4,14 +4,15 @@ use std::f64::consts::PI;
 // Pillow filters horizontal then vertical, rounding to 8 bits after each pass.
 fn lanczos_weights(input: u32, output: u32) -> Vec<Vec<(u32, i32)>> {
     let ratio = input as f64 / output as f64;
+    let scale = ratio.max(1.0);
     (0..output)
         .map(|i| {
             let center = (i as f64 + 0.5) * ratio;
-            let start = (center - 3.0 * ratio + 0.5) as u32;
-            let end = input.min((center + 3.0 * ratio + 0.5) as u32);
+            let start = (center - 3.0 * scale + 0.5) as u32;
+            let end = input.min((center + 3.0 * scale + 0.5) as u32);
             let weights = (start..end)
                 .map(|x| {
-                    let t = (x as f64 + 0.5 - center) * PI / ratio;
+                    let t = (x as f64 + 0.5 - center) * PI / scale;
                     if t == 0.0 {
                         1.0
                     } else {

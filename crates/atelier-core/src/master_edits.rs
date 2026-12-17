@@ -8,6 +8,7 @@ use crate::{
 };
 use anyhow::{ensure, Context};
 use atelier_master::catalog::load_catalog;
+pub(crate) use semantic::differences;
 pub use semantic::{home_values, patch_home};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

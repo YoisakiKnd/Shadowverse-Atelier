@@ -2,10 +2,13 @@
 //! 由各格式库处理二进制读写，核心层独立于界面。
 
 pub mod backup;
+pub mod card_layers;
+pub mod cards;
 pub mod context;
 pub mod diagnostics;
 pub mod master_edits;
 pub mod profiles;
+pub mod texture_io;
 pub use context::AtelierContext;
 pub mod pack_crypto;
 pub mod transaction;
