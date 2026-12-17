@@ -1,4 +1,5 @@
 //! Phase 1 离线差分验证入口。
+mod tex;
 mod unity;
 mod voice;
 
@@ -36,6 +37,9 @@ enum Command {
     /// 查看和编辑 MasterMemory
     #[command(subcommand)]
     Master(Master),
+    /// 纹理编解码、天空盒投影和横幅合成
+    #[command(subcommand)]
+    Tex(tex::Tex),
     /// 查看、编辑和合并 UnityFS 资源包
     #[command(subcommand)]
     Unity(unity::Unity),
@@ -120,6 +124,7 @@ fn inspect(data: &[u8]) -> atelier_master::Result<serde_json::Value> {
 }
 fn run(matches: &clap::ArgMatches) -> Result<(), Box<dyn std::error::Error>> {
     match Args::from_arg_matches(matches)?.command {
+        Command::Tex(tex) => tex.run()?,
         Command::Unity(unity) => unity.run()?,
         Command::Voice(voice) => voice.run(matches)?,
         Command::Xor {

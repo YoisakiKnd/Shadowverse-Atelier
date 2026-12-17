@@ -7,6 +7,7 @@ edition.workspace = true
 atelier-audio = { path = "../atelier-audio" }
 atelier-core = { path = "../atelier-core" }
 atelier-master = { path = "../atelier-master" }
+atelier-tex = { path = "../atelier-tex" }
 atelier-unity = { path = "../atelier-unity" }
 clap = { version = "4", features = ["derive"] }
 hex = "0.4"

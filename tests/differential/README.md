@@ -21,6 +21,15 @@ cargo build --locked -p atelier-cli
 
 脚本自动禁用 Python 字节码缓存。正负 seed 均检查双向 XOR 和 SHA-256。MasterMemory 验证七张表、五个卡牌状态、聚合卡库、取景联动和纹章隔离，以及卡名和召唤物改名涉及的八条标签。允许目标表 LZ4 压缩结果不同，解压后的字节和其他表的原始压缩块必须完全一致。临时输出在成功时删除，失败时打印保留目录。
 
+## 纹理差分
+
+```sh
+.venv/bin/python -m pip install numpy==2.5.5 opencv-python-headless==5.1.0.95 pillow==13.0.0 etcpak==0.9.15 astc-encoder-py==0.1.12
+.venv/bin/python tests/differential/verify_tex.py
+```
+
+`verify_tex.py` 生成带透明度的合成图，逐层对照 Pillow Lanczos 和 UnityPy 编解码，按面比较 `reduced_stage.project_faces`，并对照已知裁剪位置和 `header_render.make_header` 检查横幅配准、回退与原始 alpha。图像指标使用 8 位通道的 MAE 和 PSNR，BC1 编码只计 RGB，另验 alpha 全不透明。OpenCV 仅供 Python 参考实现使用。
+
 ## 接入后续 CLI 子命令
 
 1. 在 `tests/differential/` 添加驱动脚本，先运行 `--verify`。使用 `subprocess.run` 调用 `target/debug/atelier-cli`，传入相同的合成输入和 `golden.json` 中的参数。所有写入都使用临时副本，保留原夹具和旧源码。Python 端用 `-B` 禁用字节码缓存。
