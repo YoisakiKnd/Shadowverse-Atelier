@@ -225,6 +225,43 @@ fn legacy_available(ctx: &AtelierContext) -> bool {
             (s.starts_with("主界面-") || s.bytes().all(|b| b.is_ascii_digit())) && f.path().is_dir()
         })
 }
+/// Explicitly capture still-present legacy text and framing edits. An existing
+/// journal is authoritative. Never infer erased edits from a different master.
+pub fn migrate_legacy(ctx: &AtelierContext) -> Result<()> {
+    if directory(ctx)?.join("state.json").try_exists()? {
+        return Ok(());
+    }
+    let roots = ctx.backup_roots();
+    let name = filename(ctx.master_path()?)?;
+    ensure!(
+        prior_backup(&roots, name).is_some(),
+        "未找到与当前主数据匹配的旧备份，请导入原配置包"
+    );
+    let mut owners = BTreeSet::new();
+    for root in roots {
+        if !root.try_exists()? {
+            continue;
+        }
+        crate::backup::reject_links(&root)?;
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let owner = entry.file_name().to_string_lossy().into_owned();
+            let id = owner.strip_prefix("主界面-").unwrap_or(&owner);
+            if !id.is_empty()
+                && id.bytes().all(|b| b.is_ascii_digit())
+                && entry.file_type()?.is_dir()
+            {
+                owners.insert(owner);
+            }
+        }
+    }
+    let scratch = tempfile::tempdir_in(&ctx.data_dir)?;
+    let mut tx = Transaction::new(scratch.path());
+    stage_edits(ctx, &mut tx, &owners)?;
+    tx.commit(|_| {})?;
+    Ok(())
+}
+
 pub fn synchronize(ctx: &mut AtelierContext, force: bool) -> Result<MasterRecoveryReport> {
     let mut state = read_state(ctx)?;
     let master = ctx.master_path()?;
