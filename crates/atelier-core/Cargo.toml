@@ -11,6 +11,8 @@ atelier-audio = { path = "../atelier-audio" }
 
 aes-gcm = "0.10"
 anyhow = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["webp"] }
 blake2 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = { version = "0.4", features = ["std"] }

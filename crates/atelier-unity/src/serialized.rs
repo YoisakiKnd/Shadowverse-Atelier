@@ -275,6 +275,25 @@ impl SerializedFile {
         });
         Ok(self.externals.len() as i32)
     }
+    /// Update CAB paths without discarding the external GUID, kind or asset name.
+    pub fn rename_externals(&mut self, rename: impl Fn(&str) -> String) -> Result<()> {
+        for ext in &mut self.externals {
+            let path = rename(&ext.path);
+            check(path.len(), MAX_NAME, "external path")?;
+            if path.contains('\0') {
+                return Err(Error::Invalid("external path"));
+            }
+            ext.record.truncate(ext.record.len() - ext.path.len() - 1);
+            ext.record.extend_from_slice(path.as_bytes());
+            ext.record.push(0);
+            ext.path = path;
+        }
+        Ok(())
+    }
+    /// Keep a verified object closure with its original PathIDs and type table.
+    pub fn retain_objects(&mut self, keep: impl Fn(i64) -> bool) {
+        self.objects.retain(|&id, _| keep(id));
+    }
     pub fn append_external_path(&mut self, path: &str) -> Result<i32> {
         check(path.len(), MAX_NAME, "external path")?;
         if path.contains('\0') {

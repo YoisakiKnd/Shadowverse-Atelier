@@ -49,6 +49,7 @@ pub enum Rename {
 }
 #[derive(Default)]
 pub struct CardApplyRequest {
+    pub foils: BTreeMap<String, crate::foil::FoilAction>,
     pub images: BTreeMap<String, ImageEdit>,
     pub voices: BTreeMap<MediaKey, Vec<u8>>,
     pub voice_variant: Option<u32>,
@@ -211,6 +212,18 @@ pub fn apply_card_edits(
             );
             batch.image(&name, edit)?;
         }
+    }
+    for (art, action) in &request.foils {
+        ensure!(
+            super::variant_faces(ctx, card)
+                .iter()
+                .any(|f| &f.art == art),
+            "无效的闪卡卡面"
+        );
+        let name = super::foil_name(ctx, art).context("闪卡编号无效")?;
+        batch.stage(&name, |_| {
+            crate::foil::build_foil_replacement(ctx, art, action)
+        })?;
     }
     if !request.voices.is_empty() {
         let name = voice::pack(&voice::name(card));

@@ -176,6 +176,27 @@ impl Drop for BackupMigration {
     }
 }
 
+pub(crate) fn owner_backup(
+    ctx: &crate::AtelierContext,
+    owner: &str,
+    path: &Path,
+) -> Option<PathBuf> {
+    let name = path.file_name()?;
+    ctx.backup_roots()
+        .into_iter()
+        .filter_map(|root| {
+            let p = root.join(owner).join(name);
+            reject_links(&p).ok()?;
+            let meta = p.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((meta.modified().ok()?, p))
+        })
+        .min_by_key(|(t, _)| *t)
+        .map(|(_, p)| p)
+}
+
 pub fn prior_backup(roots: &[PathBuf], filename: &str) -> Option<PathBuf> {
     if filename.contains(['/', '\\', ':']) || filename.to_ascii_lowercase().ends_with(".tmp") {
         return None;

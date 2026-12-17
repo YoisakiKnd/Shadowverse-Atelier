@@ -69,7 +69,7 @@ fn face_asset(ctx: &AtelierContext, art: &str) -> Option<String> {
 fn offset(art: &str, delta: i64) -> Option<String> {
     Some(art.parse::<i64>().ok()?.checked_add(delta)?.to_string())
 }
-fn foil_name(ctx: &AtelierContext, art: &str) -> Option<String> {
+pub(crate) fn foil_name(ctx: &AtelierContext, art: &str) -> Option<String> {
     let premium = ctx
         .premium_art
         .get(art)
@@ -211,6 +211,9 @@ fn variant_face(ctx: &AtelierContext, card: &CardEntry, group: u32) -> Result<Va
 pub fn variant_resource(ctx: &AtelierContext, card: &CardEntry, group: u32) -> Result<i64> {
     ensure!(group > 0, "无效的异画分组");
     variant_face(ctx, card, group)?.resource_id()
+}
+pub(crate) fn voice_pack(card: &CardEntry) -> String {
+    voice::pack(&voice::name(card))
 }
 fn lookup(ctx: &AtelierContext, id: i64) -> Result<&CardEntry> {
     ctx.cards.iter().find(|c| c.id == id).context("未找到卡牌")

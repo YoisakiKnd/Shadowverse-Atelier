@@ -2,16 +2,27 @@ use image::{Rgba, RgbaImage};
 use std::f64::consts::PI;
 
 // Pillow filters horizontal then vertical, rounding to 8 bits after each pass.
-fn lanczos_weights(input: u32, output: u32) -> Vec<Vec<(u32, i32)>> {
-    let ratio = input as f64 / output as f64;
+fn weights(input: u32, output: u32, bounds: [f64; 2], bicubic: bool) -> Vec<Vec<(u32, i32)>> {
+    let ratio = (bounds[1] - bounds[0]) / output as f64;
     let scale = ratio.max(1.0);
     (0..output)
         .map(|i| {
-            let center = (i as f64 + 0.5) * ratio;
-            let start = (center - 3.0 * scale + 0.5) as u32;
-            let end = input.min((center + 3.0 * scale + 0.5) as u32);
+            let center = bounds[0] + (i as f64 + 0.5) * ratio;
+            let support = if bicubic { 2.0 } else { 3.0 } * scale;
+            let start = (center - support + 0.5) as u32;
+            let end = input.min((center + support + 0.5) as u32);
             let weights = (start..end)
                 .map(|x| {
+                    if bicubic {
+                        let u = (x as f64 + 0.5 - center).abs() / scale;
+                        return if u < 1.0 {
+                            ((1.5 * u - 2.5) * u) * u + 1.0
+                        } else if u < 2.0 {
+                            ((-0.5 * u + 2.5) * u - 4.0) * u + 2.0
+                        } else {
+                            0.0
+                        };
+                    }
                     let t = (x as f64 + 0.5 - center) * PI / scale;
                     if t == 0.0 {
                         1.0
@@ -43,8 +54,23 @@ fn filter(weights: &[(u32, i32)], pixel: impl Fn(u32) -> Rgba<u8>) -> Rgba<u8> {
 }
 
 pub(crate) fn downsample(src: &RgbaImage, width: u32, height: u32) -> RgbaImage {
-    let horizontal = lanczos_weights(src.width(), width);
-    let vertical = lanczos_weights(src.height(), height);
+    region(
+        src,
+        width,
+        height,
+        [0., 0., src.width() as f64, src.height() as f64],
+        false,
+    )
+}
+pub(crate) fn region(
+    src: &RgbaImage,
+    width: u32,
+    height: u32,
+    [x, y, right, bottom]: [f64; 4],
+    bicubic: bool,
+) -> RgbaImage {
+    let horizontal = weights(src.width(), width, [x, right], bicubic);
+    let vertical = weights(src.height(), height, [y, bottom], bicubic);
     // Pillow resizes RGBA through premultiplied RGBa to prevent edge halos.
     let rows = RgbaImage::from_fn(width, src.height(), |x, y| {
         filter(&horizontal[x as usize], |k| {

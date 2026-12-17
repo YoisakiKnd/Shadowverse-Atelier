@@ -33,7 +33,7 @@ pub(crate) fn original_path(ctx: &AtelierContext, name: &str) -> Result<PathBuf>
         .context("资源文件名无效")?;
     Ok(prior_backup(&ctx.backup_roots(), file).unwrap_or_else(|| path.clone()))
 }
-fn crypt(ctx: &AtelierContext, name: &str, raw: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn crypt(ctx: &AtelierContext, name: &str, raw: &[u8]) -> Result<Vec<u8>> {
     Ok(crypto::decrypt_bytes(
         raw,
         &ctx.base_key,
@@ -60,10 +60,10 @@ pub struct TextureMeta {
 pub struct TextureRef {
     pub path_id: i64,
     pub meta: TextureMeta,
-    tree: TreeValue,
+    pub(crate) tree: TreeValue,
 }
 impl TextureRef {
-    fn read(bundle: &BundleArchive, path_id: i64, mut tree: TreeValue) -> Result<Self> {
+    pub(crate) fn read(bundle: &BundleArchive, path_id: i64, mut tree: TreeValue) -> Result<Self> {
         let number = |key| tree.get(key)?.as_i64();
         let meta = TextureMeta {
             width: number("m_Width")?.try_into()?,
@@ -119,7 +119,7 @@ impl TextureRef {
             },
         )?)
     }
-    fn replace(
+    pub(crate) fn replace(
         &mut self,
         image: &RgbaImage,
         force_bc7: bool,
@@ -231,7 +231,7 @@ pub struct MaterialMainTex {
     cab: usize,
     external: Option<SerializedFile>,
 }
-fn main_ptr(tree: &mut TreeValue) -> Result<&mut TreeValue> {
+pub(crate) fn main_ptr(tree: &mut TreeValue) -> Result<&mut TreeValue> {
     for pair in tree
         .get_mut("m_SavedProperties")?
         .get_mut("m_TexEnvs")?

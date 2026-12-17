@@ -19,6 +19,13 @@ pub struct Client {
     #[arg(long)]
     key_file: PathBuf,
 }
+impl Client {
+    pub fn connect(&self) -> Result<AtelierContext> {
+        let mut ctx = AtelierContext::open(self.data_dir.clone(), fs::read(&self.key_file)?)?;
+        ctx.connect_game(Some(&self.game_dir))?;
+        Ok(ctx)
+    }
+}
 #[derive(Subcommand)]
 pub enum Card {
     List {
@@ -50,6 +57,7 @@ struct Change {
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Spec {
+    foils: BTreeMap<String, String>,
     changes: BTreeMap<usize, Change>,
     headers: BTreeMap<String, PathBuf>,
     voice_variant: Option<u32>,
@@ -75,6 +83,10 @@ fn request(ctx: &AtelierContext, id: i64, path: &Path) -> Result<CardApplyReques
         source_variant: spec.source_variant,
         ..Default::default()
     };
+    for (art, action) in spec.foils {
+        req.foils
+            .insert(art, action.parse().map_err(std::io::Error::other)?);
+    }
     if !spec.changes.is_empty() {
         let slots = cards::describe_slots(
             ctx,
@@ -126,8 +138,7 @@ impl Card {
                 client
             }
         };
-        let mut ctx = AtelierContext::open(client.data_dir.clone(), fs::read(&client.key_file)?)?;
-        ctx.connect_game(Some(&client.game_dir))?;
+        let mut ctx = client.connect()?;
         let result = match self {
             Self::List { .. } => {
                 let modified = cards::modified_card_ids(&ctx)?;

@@ -4,6 +4,7 @@ mod pack;
 mod tex;
 mod unity;
 mod voice;
+mod workshop;
 
 use atelier_master::{
     battle_field::{self, Coordinates, FieldEdit, Target},
@@ -28,7 +29,14 @@ enum Command {
     /// 卡牌目录、槽位与原子编辑
     #[command(subcommand)]
     Card(card::Card),
-    /// 加解密影之工坊配置包
+    #[command(subcommand)]
+    Foil(workshop::Foil),
+    #[command(subcommand)]
+    Stage(workshop::Stage),
+    #[command(subcommand)]
+    Home(workshop::Home),
+    Cross(workshop::Cross),
+    /// 配置包导出、导入、还原与加解密
     #[command(subcommand)]
     Pack(pack::Pack),
     /// 加解密资源，跳过前 0x100 字节
@@ -133,6 +141,10 @@ fn inspect(data: &[u8]) -> atelier_master::Result<serde_json::Value> {
 fn run(matches: &clap::ArgMatches) -> Result<(), Box<dyn std::error::Error>> {
     match Args::from_arg_matches(matches)?.command {
         Command::Card(card) => card.run()?,
+        Command::Foil(foil) => foil.run()?,
+        Command::Stage(stage) => stage.run()?,
+        Command::Home(home) => home.run()?,
+        Command::Cross(cross) => cross.run()?,
         Command::Pack(pack) => pack.run()?,
         Command::Tex(tex) => tex.run()?,
         Command::Unity(unity) => unity.run()?,

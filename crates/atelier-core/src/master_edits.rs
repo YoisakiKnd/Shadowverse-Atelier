@@ -139,6 +139,22 @@ fn save(
     tx.put(dir.join("state.json"), serde_json::to_vec_pretty(&state)?)
 }
 
+// Reuse the baseline compression only when no other edit would be lost.
+fn same_tables(current: &[u8], original: &[u8]) -> Result<bool> {
+    use atelier_master::master_memory::MasterMemory;
+    let a = MasterMemory::parse(current)?;
+    let b = MasterMemory::parse(original)?;
+    if a.toc().keys().ne(b.toc().keys()) {
+        return Ok(false);
+    }
+    for name in a.toc().keys() {
+        if a.block(name)? != b.block(name)? && a.table(name)? != b.table(name)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Call after staging the master, before committing the same transaction.
 pub fn stage_edits(
     ctx: &AtelierContext,
@@ -157,11 +173,15 @@ pub fn stage_edits_with_sources(
 ) -> Result<()> {
     let master = ctx.master_path()?;
     let name = filename(master)?;
-    let current = tx.current(master)?;
+    let mut current = tx.current(master)?;
     let original = match baseline_path(ctx)?.or_else(|| prior_backup(&ctx.backup_roots(), name)) {
         Some(p) => fs::read(p)?,
         None => tx.original(master)?,
     };
+    if current != original && same_tables(&current, &original)? {
+        current.clone_from(&original);
+        tx.put(master.to_owned(), current.clone())?;
+    }
     let mut state = read_state(ctx)?;
     for owner in owners {
         if !owner.starts_with("主界面-") && !ctx.cards.iter().any(|c| c.id.to_string() == *owner)
@@ -263,6 +283,16 @@ pub fn synchronize(ctx: &mut AtelierContext, force: bool) -> Result<MasterRecove
         }
         tx.put(master.to_owned(), patched.clone())?;
         ensure!(tx.original(master)? == raw, "资源已发生变化，请重试");
+    }
+    // A sharedFields upgrade can re-encode identical tables. Preserve the
+    // original LZ4 layout for byte-exact restore when the client hasn't changed.
+    if upgrade && state.applied_sha == digest(&raw) {
+        if let Some(path) = baseline_path(ctx)? {
+            let baseline = fs::read(path)?;
+            if same_tables(&official, &baseline)? {
+                official = baseline;
+            }
+        }
     }
     state.shared_fields = true;
     state.pending.clone_from(&report.pending);

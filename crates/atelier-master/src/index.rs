@@ -156,6 +156,13 @@ pub struct ClientIndex {
     pub material_deps: BTreeMap<String, Vec<String>>,
 }
 
+pub fn dependencies(persistent: &Path, cache: &Path, name: &str) -> Result<Vec<String>> {
+    let db = readonly(&index_path(persistent, cache)?)?;
+    let mut stmt = db.prepare("WITH RECURSIVE deps(i) AS (SELECT i FROM a WHERE n=?1 UNION SELECT r.t FROM r JOIN deps ON r.f=deps.i) SELECT a.n FROM a JOIN deps ON a.i=deps.i WHERE a.n NOT IN (?1,'shader')")?;
+    let names = stmt.query_map([name], |r| r.get(0))?;
+    Ok(names.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn open_index(persistent: &Path, cache: &Path) -> Result<ClientIndex> {
     let db = readonly(&index_path(persistent, cache)?)?;
     let mut assets = BTreeMap::new();

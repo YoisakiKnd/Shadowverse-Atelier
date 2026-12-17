@@ -73,6 +73,47 @@ pub fn resize_lanczos3(src: &RgbaImage, width: u32, height: u32) -> Result<RgbaI
     Ok(resample::downsample(src, width, height))
 }
 
+/// Pillow-compatible fractional crop, preserving the filter footprint outside the box.
+pub fn crop_lanczos3(
+    src: &RgbaImage,
+    width: u32,
+    height: u32,
+    bounds: [f64; 4],
+) -> Result<RgbaImage> {
+    validate(src)?;
+    validate_size(width, height)?;
+    validate_size(width, src.height())?;
+    let [x, y, r, b] = bounds;
+    if !(0. <= x
+        && x < r
+        && r <= src.width() as f64
+        && 0. <= y
+        && y < b
+        && b <= src.height() as f64)
+    {
+        return Err(Error::Dimensions(width, height));
+    }
+    Ok(resample::region(
+        src,
+        width,
+        height,
+        bounds.map(|v| v as f32 as f64),
+        false,
+    ))
+}
+pub fn resize_bicubic(src: &RgbaImage, width: u32, height: u32) -> Result<RgbaImage> {
+    validate(src)?;
+    validate_size(width, height)?;
+    validate_size(width, src.height())?;
+    Ok(resample::region(
+        src,
+        width,
+        height,
+        [0., 0., src.width() as f64, src.height() as f64],
+        true,
+    ))
+}
+
 pub fn read_png(bytes: &[u8]) -> Result<RgbaImage> {
     if bytes.len() > MAX_BYTES {
         return Err(Error::TooLarge);

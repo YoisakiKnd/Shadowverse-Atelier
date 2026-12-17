@@ -235,6 +235,14 @@ impl TreeValue {
     pub fn set_bool(&mut self, value: bool) -> Result<()> {
         self.set_i64(value.into())
     }
+    pub fn empty_element(&self) -> Result<Self> {
+        let array = if self.node.type_name.as_ref() == "Array" {
+            self
+        } else {
+            self.get("Array")?
+        };
+        Self::empty(array.node.item()?)
+    }
     pub fn array_elements(&self) -> Result<&[Self]> {
         let array = if self.node.type_name.as_ref() == "Array" {
             self

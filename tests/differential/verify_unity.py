@@ -68,18 +68,21 @@ def align(data, n):
     data.extend(bytes(-len(data) % n))
 
 
-def cab(objects, externals, dual, body_writer=body):
+def cab(objects, externals, dual, body_writer=body, schema=None):
     meta = bytearray(VERSION.encode() + b"\0" + pack("<i?i", 5, True, len(objects)))
     bodies = []
     for pid, class_id, name in objects:
         node = get_typetree_node(class_id, UnityVersion.from_str(VERSION))
+        if schema:
+            node = schema(node, name)
         # The TPK leaves these v22 blob fields unset.
         for field in node.traverse():
             field.m_TypeFlags = int(field.m_Type == "Array")
             field.m_RefTypeHash = 0
         writer = EndianBinaryWriter(endian="<")
         node.dump_blob(writer, 22)
-        meta.extend(pack("<i?h16x", class_id, False, -1) + writer.bytes + pack("<i", 0))
+        script_hash = bytes(16) if class_id == 114 else b''
+        meta.extend(pack("<i?h16x", class_id, False, -1) + script_hash + writer.bytes + pack("<i", 0))
         bodies.append((pid, body_writer(node, name, dual)))
     data = bytearray()
     meta.extend(pack("<i", len(bodies)))
