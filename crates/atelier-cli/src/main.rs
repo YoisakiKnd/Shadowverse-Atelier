@@ -1,4 +1,5 @@
-//! Phase 1 离线差分验证入口。
+//! 离线资源编辑与差分验证入口。
+mod pack;
 mod tex;
 mod unity;
 mod voice;
@@ -23,6 +24,9 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// 加解密影之工坊配置包
+    #[command(subcommand)]
+    Pack(pack::Pack),
     /// 加解密资源，跳过前 0x100 字节
     Xor {
         #[arg(long = "in")]
@@ -124,6 +128,7 @@ fn inspect(data: &[u8]) -> atelier_master::Result<serde_json::Value> {
 }
 fn run(matches: &clap::ArgMatches) -> Result<(), Box<dyn std::error::Error>> {
     match Args::from_arg_matches(matches)?.command {
+        Command::Pack(pack) => pack.run()?,
         Command::Tex(tex) => tex.run()?,
         Command::Unity(unity) => unity.run()?,
         Command::Voice(voice) => voice.run(matches)?,

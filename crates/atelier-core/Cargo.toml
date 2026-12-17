@@ -9,5 +9,24 @@ atelier-unity = { path = "../atelier-unity" }
 atelier-tex = { path = "../atelier-tex" }
 atelier-audio = { path = "../atelier-audio" }
 
+aes-gcm = "0.10"
+anyhow = "1"
+blake2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+getrandom = { version = "0.4", features = ["std"] }
+hex = "0.4"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+tempfile = "3"
+zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+
 [lints]
 workspace = true
