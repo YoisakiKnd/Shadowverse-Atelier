@@ -1,6 +1,8 @@
+pub mod card_editor;
 mod diagnostics;
 mod guide;
 mod home;
+pub mod library;
 mod settings;
 
 use crate::{

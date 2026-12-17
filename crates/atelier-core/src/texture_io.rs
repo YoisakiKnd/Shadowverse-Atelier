@@ -20,7 +20,7 @@ pub(crate) fn asset<'a>(ctx: &'a AtelierContext, name: &str) -> Result<&'a Asset
         .get(name)
         .with_context(|| format!("缺少资源 {name}"))
 }
-pub(crate) fn original_path(ctx: &AtelierContext, name: &str) -> Result<PathBuf> {
+pub fn original_path(ctx: &AtelierContext, name: &str) -> Result<PathBuf> {
     if name == MASTER {
         if let Some(path) = master_edits::baseline_path(ctx)? {
             return Ok(path);
@@ -380,7 +380,10 @@ pub(crate) fn texture(
 ) -> Result<TextureRef> {
     Ok(Target::find(ctx, name, bundle, leaf(name), original)?.texture)
 }
-pub(crate) fn original_rgba(ctx: &AtelierContext, name: &str) -> Result<RgbaImage> {
+pub fn current_rgba(ctx: &AtelierContext, name: &str) -> Result<RgbaImage> {
+    texture(ctx, name, &load_bundle(ctx, name)?, false)?.rgba()
+}
+pub fn original_rgba(ctx: &AtelierContext, name: &str) -> Result<RgbaImage> {
     texture(ctx, name, &load_original_bundle(ctx, name)?, true)?.rgba()
 }
 

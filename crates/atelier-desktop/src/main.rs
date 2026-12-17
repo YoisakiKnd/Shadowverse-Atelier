@@ -6,6 +6,7 @@ mod fonts;
 mod instance;
 mod theme;
 mod views;
+mod widgets;
 mod worker;
 
 use std::{env, path::PathBuf};

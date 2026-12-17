@@ -21,11 +21,12 @@ use std::{
     fs,
 };
 
+#[derive(Clone)]
 pub struct ImageEdit {
     pub png: Vec<u8>,
     pub donor_asset: Option<String>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CropEdit {
     pub before: Coordinates,
@@ -43,11 +44,12 @@ impl CropEdit {
         Ok(battle_field::patch_fields(data, target, &edit)?)
     }
 }
+#[derive(Clone)]
 pub enum Rename {
     Set(String),
     Restore,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct CardApplyRequest {
     pub foils: BTreeMap<String, crate::foil::FoilAction>,
     pub images: BTreeMap<String, ImageEdit>,

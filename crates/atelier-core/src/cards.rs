@@ -256,7 +256,7 @@ pub fn describe_slots(ctx: &AtelierContext, card: &CardEntry) -> Result<Vec<Slot
 }
 
 // Identifying an edit or matching voice events doesn't require unpacking every face.
-fn slot_index(ctx: &AtelierContext, card: &CardEntry) -> Result<Vec<SlotDescriptor>> {
+pub fn slot_index(ctx: &AtelierContext, card: &CardEntry) -> Result<Vec<SlotDescriptor>> {
     let faces = variant_faces(ctx, card);
     let mut slots = vec![];
     let mut add = |face: &VariantFace, kind: SlotKind, label: String, name: String| -> Result<()> {
@@ -364,7 +364,6 @@ pub fn generate_card_header(
 }
 pub fn card_hover_preview_png(ctx: &AtelierContext, card_id: i64, art: &str) -> Result<Vec<u8>> {
     let name = selected(ctx, card_id, art, true)?;
-    let current =
-        texture_io::texture(ctx, &name, &texture_io::load_bundle(ctx, &name)?, false)?.rgba()?;
+    let current = texture_io::current_rgba(ctx, &name)?;
     Ok(write_png(&resize_lanczos3(&current, 424, 512)?)?)
 }

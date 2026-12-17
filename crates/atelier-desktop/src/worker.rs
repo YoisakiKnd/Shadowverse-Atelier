@@ -1,7 +1,14 @@
 //! All filesystem, native dialog and core operations are serialized here. The UI
 //! receives values and decoded pixels only, never an AtelierContext or its locks.
-use crate::{assets::Assets, fonts, instance};
+mod audio;
+mod cards;
+use crate::{
+    assets::Assets,
+    fonts, instance,
+    widgets::crop_canvas::{CropSource, CropView},
+};
 use anyhow::{Context, Result};
+use atelier_core::cards::CardApplyRequest;
 use atelier_core::{
     home,
     master_edits::{self, MasterRecoveryReport},
@@ -9,7 +16,9 @@ use atelier_core::{
     profiles::ServerMode,
     stages, AtelierContext,
 };
+pub use cards::*;
 use eframe::egui;
+use std::sync::{mpsc::SyncSender, Arc};
 use std::{
     fs, io,
     path::PathBuf,
@@ -24,6 +33,9 @@ pub enum Picker {
     Export,
     Import,
     Diagnostics,
+    CardExport(i64),
+    Image,
+    Audio,
 }
 
 impl Picker {
@@ -31,6 +43,20 @@ impl Picker {
         let dialog = rfd::AsyncFileDialog::new();
         let file = match self {
             Self::Game | Self::Backup => dialog.pick_folder().await,
+            Self::Image => {
+                dialog
+                    .add_filter("图片", &["png", "jpg", "jpeg", "webp"])
+                    .pick_file()
+                    .await
+            }
+            Self::Audio => dialog.add_filter("语音", &["wem", "wav"]).pick_file().await,
+            Self::CardExport(id) => {
+                dialog
+                    .add_filter("ZIP", &["zip"])
+                    .set_file_name(format!("卡牌-{id}.zip"))
+                    .save_file()
+                    .await
+            }
             Self::Import => {
                 dialog
                     .add_filter("影之工坊配置", &["zip", "svatelier"])
@@ -51,7 +77,9 @@ impl Picker {
             }
         }?;
         let mut path = file.path().to_owned();
-        if matches!(self, Self::Export | Self::Diagnostics) && path.extension().is_none() {
+        if matches!(self, Self::Export | Self::Diagnostics | Self::CardExport(_))
+            && path.extension().is_none()
+        {
             path.set_extension("zip");
         }
         Some(path)
@@ -83,6 +111,65 @@ pub enum WorkerCommand {
     },
     SetGuideHidden(bool),
     Pick(Picker),
+    LoadLibrary,
+    LoadCardThumb {
+        card_id: i64,
+        art: String,
+    },
+    LoadCardHover {
+        card_id: i64,
+    },
+    WakeImages,
+    OpenCard(i64),
+    LoadSlotOriginal {
+        card_id: i64,
+        slot_index: usize,
+    },
+    GenerateHeader {
+        card_id: i64,
+        face_art: String,
+        replacement_png: Option<Vec<u8>>,
+    },
+    RenderCrop {
+        card_id: i64,
+        slot_index: usize,
+        source: CropSource,
+        view: CropView,
+    },
+    RenameCard {
+        card_id: i64,
+        name: String,
+        restore: bool,
+    },
+    ApplyCardEdits {
+        card_id: i64,
+        request: Box<CardApplyRequest>,
+    },
+    LoadVariantVoicePlan {
+        card_id: i64,
+        group: u32,
+    },
+    DecodeVoicePreview {
+        card_id: i64,
+        slot_index: usize,
+        pending_wem: Option<Vec<u8>>,
+    },
+    StopVoice,
+    ConvertVoiceWav {
+        card_id: i64,
+        slot_index: usize,
+        wav_path: PathBuf,
+    },
+    RestoreVoice {
+        card_id: i64,
+        slot_index: usize,
+    },
+    CrossServerImportCard(i64),
+    PickImage,
+    PickAudio {
+        card_id: i64,
+        slot_index: usize,
+    },
 }
 
 #[derive(Default)]
@@ -122,10 +209,12 @@ pub enum WorkerEvent {
     Covers(Box<[Option<egui::ColorImage>; 4]>),
     State(Snapshot),
     TransferProgress { percent: f32, label: String },
+    Image(u64, GalleryImage),
     Finished(Result<Output, String>),
 }
 
 pub enum Output {
+    Card(Box<CardOutput>),
     Ready,
     Saved,
     Switched,
@@ -138,6 +227,8 @@ pub enum Output {
 pub struct Worker {
     pub commands: Sender<WorkerCommand>,
     pub events: Receiver<WorkerEvent>,
+    thumbs: SyncSender<(u64, WorkerCommand)>,
+    hover: SyncSender<(u64, WorkerCommand)>,
 }
 
 struct Reporter {
@@ -153,16 +244,49 @@ impl Reporter {
 }
 
 impl Worker {
+    pub fn try_image(&self, epoch: u64, command: WorkerCommand) -> bool {
+        let queue = match command {
+            WorkerCommand::LoadCardHover { .. } => &self.hover,
+            WorkerCommand::LoadCardThumb { .. } => &self.thumbs,
+            _ => return false,
+        };
+        queue.try_send((epoch, command)).is_ok()
+            && self.commands.send(WorkerCommand::WakeImages).is_ok()
+    }
     pub fn spawn(ctx: egui::Context, data: Option<PathBuf>) -> io::Result<Self> {
+        let (thumbs, thumb_rx) = mpsc::sync_channel(6);
+        let (hover, hover_rx) = mpsc::sync_channel(1);
         let (commands, rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
         thread::Builder::new()
             .name("atelier-worker".into())
             .spawn(move || {
                 let reporter = Reporter { events: tx, ctx };
-                let mut session = None;
-                for command in rx {
+                let mut session: Option<Session> = None;
+                loop {
+                    // Check for foreground work between decodes. Wake messages only
+                    // interrupt recv, never generate Finished or change the busy flag.
+                    let command = match rx.try_recv() {
+                        Ok(c) => c,
+                        Err(mpsc::TryRecvError::Disconnected) => break,
+                        Err(mpsc::TryRecvError::Empty) => {
+                            if let Ok((epoch, job)) =
+                                hover_rx.try_recv().or_else(|_| thumb_rx.try_recv())
+                            {
+                                if let Some(s) = &session {
+                                    reporter.send(WorkerEvent::Image(
+                                        epoch,
+                                        cards::gallery_image(&s.core, job),
+                                    ));
+                                }
+                                continue;
+                            }
+                            let Ok(c) = rx.recv() else { break };
+                            c
+                        }
+                    };
                     let result = match command {
+                        WorkerCommand::WakeImages => continue,
                         WorkerCommand::Bootstrap if session.is_none() => {
                             reporter.send(WorkerEvent::FontsReady(fonts::install(&reporter.ctx)));
                             Session::open(data.clone(), &reporter).and_then(|opened| {
@@ -198,7 +322,12 @@ impl Worker {
                     reporter.send(WorkerEvent::Finished(result));
                 }
             })?;
-        Ok(Self { commands, events })
+        Ok(Self {
+            commands,
+            events,
+            thumbs,
+            hover,
+        })
     }
 }
 
@@ -223,7 +352,8 @@ fn error_message(error: &anyhow::Error) -> String {
 struct Session {
     core: AtelierContext,
     _instance: instance::Instance,
-    _audio_tools: Option<PathBuf>,
+    audio_tools: Option<PathBuf>,
+    player: audio::Player,
 }
 impl Session {
     fn open(data: Option<PathBuf>, out: &Reporter) -> Result<Self> {
@@ -238,7 +368,8 @@ impl Session {
         Ok(Self {
             core,
             _instance: guard,
-            _audio_tools: assets.audio(),
+            audio_tools: assets.audio(),
+            player: audio::Player::default(),
         })
     }
 
@@ -347,6 +478,7 @@ impl Session {
                     target_path.display()
                 )));
             }
+            other => return self.card_command(other),
         };
         out.send(WorkerEvent::State(Snapshot::read(core)));
         Ok(result)

@@ -1,4 +1,8 @@
-use crate::{theme::*, worker::*};
+use crate::{
+    theme::*,
+    views::{card_editor::CardEditor, library::Library},
+    worker::*,
+};
 use atelier_core::packs::{PackAction, PackScope};
 use eframe::egui::{self, Align, Layout, RichText};
 use std::{path::PathBuf, sync::mpsc::TryRecvError};
@@ -8,6 +12,7 @@ pub enum Route {
     #[default]
     Home,
     Library,
+    CardEditor(i64),
     Stages,
     Homes,
 }
@@ -15,7 +20,7 @@ impl Route {
     pub fn title(self) -> &'static str {
         match self {
             Self::Home => "影之工坊",
-            Self::Library => "卡牌",
+            Self::Library | Self::CardEditor(_) => "卡牌",
             Self::Stages => "背景",
             Self::Homes => "主界面",
         }
@@ -57,6 +62,8 @@ pub struct AtelierApp {
     pub ready: bool,
     pub busy: bool,
     pub nav: Navigation,
+    pub library: Library,
+    editor: CardEditor,
     pub covers: [Option<egui::TextureHandle>; 4],
     pub dialogs: Vec<Dialog>,
     pub confirmation: Option<(String, WorkerCommand)>,
@@ -80,6 +87,8 @@ impl AtelierApp {
             fonts: None,
             closing: false,
             nav: Default::default(),
+            library: Default::default(),
+            editor: Default::default(),
             state: Default::default(),
             ready: false,
             busy: false,
@@ -146,6 +155,16 @@ impl AtelierApp {
     }
     fn picked(&mut self, picker: Picker, path: PathBuf) {
         match picker {
+            Picker::CardExport(id) => self.submit(WorkerCommand::TransferPack {
+                action: PackAction::Export,
+                scope: PackScope {
+                    cards: true,
+                    ..Default::default()
+                },
+                single_card: Some(id),
+                path: Some(path),
+            }),
+            Picker::Image | Picker::Audio => unreachable!("worker handles media pickers"),
             Picker::Game => self.game = path.display().to_string(),
             Picker::Backup => self.backup = path.display().to_string(),
             Picker::Export => self.submit(self.transfer(PackAction::Export, Some(path))),
@@ -164,9 +183,35 @@ impl AtelierApp {
             }),
         }
     }
-    fn finish(&mut self, result: Result<Output, String>) {
+    fn finish(&mut self, ctx: &egui::Context, result: Result<Output, String>) {
         self.busy = false;
         match result {
+            Ok(Output::Card(result)) => match *result {
+                CardOutput::Library(data) => self.library.load(data),
+                CardOutput::Open(data) => {
+                    self.nav.visit(Route::CardEditor(data.card.id));
+                    self.editor = CardEditor::new(ctx, *data);
+                }
+                CardOutput::Applied(report) => {
+                    self.library.invalidate();
+                    self.editor.clear();
+                    self.notify(
+                        false,
+                        format!(
+                            "已备份并写入「{}」的 {} 项资源。",
+                            report.name,
+                            report.assets.len()
+                        ),
+                    );
+                    self.submit(WorkerCommand::OpenCard(report.card_id));
+                }
+                output => {
+                    if matches!(output, CardOutput::Renamed(_)) {
+                        self.library.invalidate();
+                    }
+                    self.editor.receive(ctx, output);
+                }
+            },
             Ok(Output::Ready | Output::Picked(_, None)) => {}
             Ok(Output::Picked(kind, Some(path))) => self.picked(kind, path),
             Ok(Output::Saved) => {
@@ -220,14 +265,16 @@ impl AtelierApp {
                         });
                     }
                 }
+                Ok(WorkerEvent::Image(epoch, result)) => self.library.receive(ctx, epoch, result),
                 Ok(WorkerEvent::State(state)) => {
+                    self.library.invalidate();
                     self.state = state;
                     self.ready = true;
                 }
                 Ok(WorkerEvent::TransferProgress { percent, label }) => {
                     self.progress = Some((percent, label))
                 }
-                Ok(WorkerEvent::Finished(result)) => self.finish(result),
+                Ok(WorkerEvent::Finished(result)) => self.finish(ctx, result),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if self.busy {
@@ -245,9 +292,18 @@ impl AtelierApp {
             .show(ctx, |ui| {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(25.);
-                    if self.nav.current() != Route::Home && pill_button(ui, "‹ 返回").clicked()
+                    let editing = matches!(self.nav.current(), Route::CardEditor(_));
+                    if self.nav.current() != Route::Home
+                        && ui
+                            .add_enabled_ui(!self.busy, |ui| pill_button(ui, "‹ 返回"))
+                            .inner
+                            .clicked()
                     {
-                        self.nav.back();
+                        if editing {
+                            self.editor.back();
+                        } else {
+                            self.nav.back();
+                        }
                     }
                     ui.label(RichText::new("影之工坊").strong().size(21.));
                     badge(ui, self.state.server.label());
@@ -256,7 +312,7 @@ impl AtelierApp {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(25.);
-                        ui.add_enabled_ui(self.ready && !self.busy, |ui| {
+                        ui.add_enabled_ui(self.ready && !self.busy && !editing, |ui| {
                             if primary_pill_button(ui, "设置").clicked() {
                                 self.open_settings();
                             }
@@ -297,6 +353,31 @@ impl eframe::App for AtelierApp {
     }
 }
 impl AtelierApp {
+    fn card_view(&mut self, ui: &mut egui::Ui) {
+        if let Some(command) = self.editor.show(ui, self.busy) {
+            if matches!(command, WorkerCommand::CrossServerImportCard(_)) {
+                let source = self.state.server.label();
+                self.confirm(
+                    format!("将{source}已写入的单卡配置导入另一服？待写入内容不参与传输。请先关闭两服游戏。"),
+                    command,
+                );
+            } else {
+                self.submit(command);
+            }
+        }
+    }
+    fn library_view(&mut self, ui: &mut egui::Ui) {
+        if self.library.dirty && !self.busy && self.dialogs.is_empty() {
+            self.library.dirty = false;
+            self.submit(WorkerCommand::LoadLibrary);
+        }
+        if self.busy {
+            ui.disable();
+        }
+        if let Some(id) = self.library.show(ui, &self.worker) {
+            self.submit(WorkerCommand::OpenCard(id));
+        }
+    }
     fn render(&mut self, ctx: &egui::Context) {
         self.poll(ctx);
         if self.busy && ctx.input(|i| i.viewport().close_requested()) {
@@ -317,6 +398,11 @@ impl AtelierApp {
             if self.fonts == Some(false) {
                 ui.label("Chinese font not found. Install Noto Sans CJK SC and restart.");
             }
+            match self.nav.current() {
+                Route::Library => return self.library_view(ui),
+                Route::CardEditor(_) => return self.card_view(ui),
+                _ => {}
+            }
             egui::ScrollArea::vertical()
                 .auto_shrink([false; 2])
                 .show(ui, |ui| match self.nav.current() {
@@ -325,11 +411,7 @@ impl AtelierApp {
                         ui.vertical_centered(|ui| {
                             ui.add_space(120.);
                             ui.heading(route.title());
-                            ui.weak(if route == Route::Library {
-                                "卡牌库将在 Task 3.2 接入"
-                            } else {
-                                "编辑器将在后续任务接入"
-                            });
+                            ui.weak("编辑器将在后续任务接入");
                             if pill_button(ui, "返回首页").clicked() {
                                 self.nav.visit(Route::Home);
                             }
@@ -337,6 +419,16 @@ impl AtelierApp {
                     }
                 });
         });
+        if self.dialogs.is_empty() && matches!(self.nav.current(), Route::CardEditor(_)) {
+            if let Some(command) = self.editor.modal(ctx, self.busy) {
+                self.submit(command);
+            }
+            if self.editor.leave && !self.busy {
+                self.editor = CardEditor::default();
+                self.nav.back();
+                self.submit(WorkerCommand::StopVoice);
+            }
+        }
         self.show_dialog(ctx);
     }
 }

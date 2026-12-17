@@ -222,7 +222,10 @@ impl AtelierApp {
                             FontId::proportional(15.),
                             Color32::WHITE,
                         );
-                        if response.clicked() {
+                        if response.clicked() && !self.busy {
+                            if route == Route::Library {
+                                self.library.invalidate();
+                            }
                             self.nav.visit(route);
                         }
                     }

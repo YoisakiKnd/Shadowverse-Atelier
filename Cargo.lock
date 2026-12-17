@@ -461,8 +461,10 @@ name = "atelier-desktop"
 version = "2.0.0-alpha.0"
 dependencies = [
  "anyhow",
+ "atelier-audio",
  "atelier-core",
  "atelier-master",
+ "atelier-tex",
  "eframe",
  "image",
  "pollster",

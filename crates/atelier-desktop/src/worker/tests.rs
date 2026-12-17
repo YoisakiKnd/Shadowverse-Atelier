@@ -169,6 +169,164 @@ fn bootstrap_reconnects_and_survives_invalid_settings_update() -> Result<()> {
 }
 
 #[test]
+fn card_workflow_tracks_and_restores_edits() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let master = game(&root)?;
+    let mut client = Client::start(&root.join("data"))?;
+    client.run(Bootstrap)?;
+    client.run(SaveSettings {
+        game_path: Some(root.join("game")),
+        backup_path: root.join("backup"),
+    })?;
+    let run = |client: &mut Client, command| -> Result<CardOutput> {
+        let Output::Card(output) = client.run(command)? else {
+            anyhow::bail!("missing card output")
+        };
+        Ok(*output)
+    };
+    let CardOutput::Library(data) = run(&mut client, LoadLibrary)? else {
+        panic!()
+    };
+    assert!(data.modified.is_empty());
+    assert!(data.cards.iter().any(|c| c.id == CARD));
+    let CardOutput::Open(card) = run(&mut client, OpenCard(CARD))? else {
+        panic!()
+    };
+    let (before, default) = *card.fields[&0].as_ref().unwrap();
+    assert_eq!(before, default);
+    let rename = |restore| RenameCard {
+        card_id: CARD,
+        name: "新名称".into(),
+        restore,
+    };
+    run(&mut client, rename(false))?;
+    assert_eq!(rename::summon_name(&fs::read(&master)?)?, "新名称");
+    let mut changed = before;
+    changed[2] += 0.125;
+    let apply = |before, after| ApplyCardEdits {
+        card_id: CARD,
+        request: Box::new(CardApplyRequest {
+            field: Some(atelier_core::cards::CropEdit {
+                before,
+                after,
+                states: Some(vec![0]),
+                compatible: None,
+            }),
+            ..Default::default()
+        }),
+    };
+    run(&mut client, apply(before, changed))?;
+    let CardOutput::Library(data) = run(&mut client, LoadLibrary)? else {
+        panic!()
+    };
+    assert!(data.modified.contains(&CARD));
+    assert!(data
+        .cards
+        .iter()
+        .any(|c| c.id == CARD && c.name == "新名称"));
+    let CardOutput::Open(reloaded) = run(&mut client, OpenCard(CARD))? else {
+        panic!()
+    };
+    assert_eq!(*reloaded.fields[&0].as_ref().unwrap(), (changed, default));
+    assert_eq!(reloaded.original_name, card.original_name);
+    assert!(client.run(apply(before, changed)).is_err());
+    run(&mut client, rename(true))?;
+    run(&mut client, apply(changed, before))?;
+    let CardOutput::Library(data) = run(&mut client, LoadLibrary)? else {
+        panic!()
+    };
+    assert!(!data.modified.contains(&CARD));
+    Ok(())
+}
+
+#[test]
+fn worker_replaces_and_restores_a_single_voice() -> Result<()> {
+    use atelier_audio::pck;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let master = game(&root)?;
+    let persistent = master.ancestors().nth(3).unwrap();
+    let cards = atelier_master::catalog::load_catalog(MASTER)?;
+    let card = cards.iter().find(|c| c.id == CARD).unwrap();
+    let voice = if card.voice.is_empty() {
+        format!("dx_{CARD}")
+    } else {
+        card.voice.clone()
+    };
+    let db = rusqlite::Connection::open(persistent.join("meta"))?;
+    db.execute(
+        "INSERT INTO a VALUES (2,?1,'ABvoice',0)",
+        [format!("sound/Windows/d/Japanese(JP)/{voice}.pck")],
+    )?;
+    drop(db);
+    let sample = include_bytes!("../../../../shared/fixtures/generated/voice_sample.pck");
+    let pack = persistent.join("dat/AB/ABvoice");
+    fs::write(&pack, sample)?;
+    let mut client = Client::start(&root.join("data"))?;
+    client.run(Bootstrap)?;
+    client.run(SaveSettings {
+        game_path: Some(root.join("game")),
+        backup_path: root.join("backup"),
+    })?;
+    let Output::Card(output) = client.run(OpenCard(CARD))? else {
+        panic!()
+    };
+    let CardOutput::Open(data) = *output else {
+        panic!()
+    };
+    let (index, key) = data
+        .slots
+        .iter()
+        .enumerate()
+        .find_map(|(i, s)| Some((i, s.media_key?)))
+        .unwrap();
+    let original = pck::media_slots(sample)?;
+    let mut replacement = original[&key].clone();
+    *replacement.last_mut().unwrap() ^= 1;
+    let path = root.join("voice.WEM");
+    let convert = || ConvertVoiceWav {
+        card_id: CARD,
+        slot_index: index,
+        wav_path: path.clone(),
+    };
+    fs::write(&path, b"no audio")?;
+    assert!(client.run(convert()).is_err());
+    fs::write(&path, &replacement)?;
+    for (command, expected) in [
+        (convert(), replacement),
+        (
+            RestoreVoice {
+                card_id: CARD,
+                slot_index: index,
+            },
+            original[&key].clone(),
+        ),
+    ] {
+        let Output::Card(output) = client.run(command)? else {
+            panic!()
+        };
+        let CardOutput::Voices(mut slots) = *output else {
+            panic!()
+        };
+        let (n, wem) = slots.pop().unwrap();
+        assert_eq!(n, index);
+        assert_eq!(wem, expected);
+        client.run(ApplyCardEdits {
+            card_id: CARD,
+            request: Box::new(CardApplyRequest {
+                voices: [(key, wem)].into(),
+                ..Default::default()
+            }),
+        })?;
+        let mut expected_pack = original.clone();
+        expected_pack.insert(key, expected);
+        assert_eq!(pck::media_slots(&fs::read(&pack)?)?, expected_pack);
+    }
+    Ok(())
+}
+
+#[test]
 fn permission_error_suggests_closing_game() {
     let error = io::Error::from(io::ErrorKind::PermissionDenied);
     assert!(error_message(&error.into()).contains("关闭游戏客户端"));
