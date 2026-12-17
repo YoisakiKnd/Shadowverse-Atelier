@@ -47,6 +47,38 @@ pub(crate) fn resources(stage: u32) -> [String; 5] {
         b,
     ]
 }
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StageStatus {
+    pub id: u32,
+    pub has_backup: bool,
+    pub modified: bool,
+}
+
+// Backups survive a restore. Compare their contents before showing a modified badge.
+pub fn stage_status(ctx: &AtelierContext, id: u32) -> Result<StageStatus> {
+    let mut status = StageStatus {
+        id,
+        ..Default::default()
+    };
+    for asset in resources(id).iter().filter_map(|key| ctx.assets.get(key)) {
+        if let Some(path) = crate::backup::owner_backup(ctx, &format!("战场-{id}"), &asset.path) {
+            status.has_backup = true;
+            if !asset.path.is_file()
+                || crate::transaction::fingerprint(&path)?
+                    != crate::transaction::fingerprint(&asset.path)?
+            {
+                status.modified = true;
+                break;
+            }
+        }
+    }
+    Ok(status)
+}
+
+pub fn requires_post_fix(stage: u32) -> bool {
+    matches!(stage, 4 | 5 | 101 | 108)
+}
+
 pub fn stage_cover_png(ctx: &AtelierContext, stage: u32) -> Result<Vec<u8>> {
     Ok(write_png(&original_rgba(ctx, &format!("{COVER}{stage}"))?)?)
 }
@@ -117,7 +149,7 @@ impl Default for StageRecipe {
     }
 }
 impl StageRecipe {
-    pub(crate) fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         ensure!(
             (1.0..=5.).contains(&self.zoom)
                 && (0.0..=1.).contains(&self.x)
@@ -177,6 +209,30 @@ pub(crate) fn prepared(ctx: &AtelierContext, stage: u32, r: &StageRecipe) -> Res
 pub(crate) fn recipe_path(ctx: &AtelierContext, stage: u32) -> PathBuf {
     ctx.data_dir.join(format!("背景编辑数据/{stage}/0.json"))
 }
+/// Only resume a composition if the installed scene still matches its saved hash.
+/// Return the PNG separately so the editor never needs to handle a data URL.
+pub fn saved_composition(
+    ctx: &AtelierContext,
+    stage: u32,
+) -> Result<Option<(StageRecipe, Vec<u8>)>> {
+    let file = recipe_path(ctx, stage);
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let mut recipe: StageRecipe = serde_json::from_slice(&fs::read(file)?)?;
+    let Some(hash) = recipe.scene_hash.take() else {
+        return Ok(None);
+    };
+    let scene = asset(ctx, &scenes(stage)[0])?;
+    if hash != hex::encode(crate::transaction::fingerprint(&scene.path)?) {
+        return Ok(None);
+    }
+    let png = recipe.source()?;
+    recipe.src = String::new();
+    recipe.stamp = None;
+    Ok(Some((recipe, png)))
+}
+
 pub(crate) fn current_recipe(
     ctx: &AtelierContext,
     stage: u32,

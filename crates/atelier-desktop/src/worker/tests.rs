@@ -327,6 +327,142 @@ fn worker_replaces_and_restores_a_single_voice() -> Result<()> {
 }
 
 #[test]
+fn worker_round_trips_stages_and_homes() -> Result<()> {
+    use atelier_core::stages::StageRecipe;
+    use atelier_master::crypto::decrypt_bytes;
+    use std::collections::BTreeMap;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let master = game(&root)?;
+    let persistent = master.ancestors().nth(3).unwrap();
+    let db = rusqlite::Connection::open(persistent.join("meta"))?;
+    let key = Assets::discover(Some(root.join("data")))?.key()?;
+    let mut paths = BTreeMap::new();
+    let mut archive =
+        zip::ZipArchive::new(io::Cursor::new(include_bytes!("../../tests/workshop.zip")))?;
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i)?;
+        let name = file.name().to_owned();
+        let mut bytes = vec![];
+        file.read_to_end(&mut bytes)?;
+        if name == atelier_core::context::MASTER {
+            fs::write(&master, bytes)?;
+            continue;
+        }
+        let hash = format!("ABworkshop{i}");
+        db.execute(
+            "INSERT INTO a VALUES (?1,?2,?3,7)",
+            rusqlite::params![i + 1, name, hash],
+        )?;
+        if !name.ends_with(".pck") {
+            bytes = decrypt_bytes(&bytes, &key, 7)?;
+        }
+        let path = persistent.join("dat/AB").join(hash);
+        fs::write(&path, bytes)?;
+        paths.insert(name, path);
+    }
+    for (parent, child) in [
+        ("Prefabs/UI/HomeIllustration/hi_900005", "Home/Link"),
+        ("Home/Link", "Home/Textures"),
+    ] {
+        db.execute(
+            "INSERT INTO r SELECT p.i,c.i FROM a p, a c WHERE p.n=?1 AND c.n=?2",
+            [parent, child],
+        )?;
+    }
+    drop(db);
+    let mut client = Client::start(&root.join("data"))?;
+    client.run(Bootstrap)?;
+    client.run(SaveSettings {
+        game_path: Some(root.join("game")),
+        backup_path: root.join("backup"),
+    })?;
+    let Output::Stages(list) = client.run(LoadStages)? else {
+        panic!()
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, 101);
+    assert!(!list[0].has_backup);
+    assert!(client.worker.try_image(1, LoadStageCover(101)));
+    assert!(matches!(
+        client.worker.events.recv_timeout(Duration::from_secs(5))?,
+        WorkerEvent::Cover(1, CoverKey::Stage(101), Some(_))
+    ));
+    let open = |c: &mut Client| -> Result<Box<OpenedStage>> {
+        let Output::Stage(details) = c.run(OpenStage(101))? else {
+            panic!()
+        };
+        Ok(details)
+    };
+    let before = open(&mut client)?;
+    assert_eq!(before.current, Some((32, 18)));
+    assert_eq!(before.original, before.current);
+    assert!(before.auto_fix && before.recipe.is_none());
+    let scene = &paths["Scenes/BGb00101_Reduction"];
+    let original = fs::read(scene)?;
+    client.run(ApplyStage {
+        stage: 101,
+        image_png: vec![],
+        recipe: Some(StageRecipe {
+            zoom: 1.45,
+            white: 25.,
+            max_face_size: Some(32),
+            ..Default::default()
+        }),
+    })?;
+    assert_ne!(fs::read(scene)?, original);
+    let changed = open(&mut client)?;
+    assert!(changed.status.has_backup && changed.status.modified);
+    assert_eq!(changed.recipe.unwrap().white, 25.);
+    fs::write(scene, b"changed externally")?;
+    assert!(open(&mut client)?.recipe.is_none());
+    client.run(RestoreStage(101))?;
+    assert_eq!(fs::read(scene)?, original);
+    let restored = open(&mut client)?;
+    assert!(restored.status.has_backup && !restored.status.modified && restored.recipe.is_none());
+
+    let homes = |c: &mut Client| -> Result<Vec<home::HomeEntry>> {
+        let Output::Homes(entries) = c.run(LoadHomes)? else {
+            panic!()
+        };
+        Ok(entries)
+    };
+    let entries = homes(&mut client)?;
+    assert_eq!(entries.len(), 2);
+    assert!(entries
+        .iter()
+        .all(|h| h.has_voice && h.available && !h.modified));
+    let files = [
+        &master,
+        &paths["Prefabs/UI/HomeIllustration/hi_1005"],
+        &paths["sound/Windows/d/Japanese(JP)/dx_home_1005.pck"],
+    ];
+    let read_files = || files.iter().map(fs::read).collect::<io::Result<Vec<_>>>();
+    let before = read_files()?;
+    let Output::HomeChanged(report) = client.run(ApplyHome {
+        target: 1005,
+        donor: 900005,
+    })?
+    else {
+        panic!()
+    };
+    assert!(report.contains("语音 1 条") && report.contains("台词已更新"));
+    assert!(read_files()?.iter().zip(&before).all(|(a, b)| a != b));
+    assert!(homes(&mut client)?[0].modified);
+    for (id, original) in [(1005, false), (900005, true)] {
+        assert!(client.worker.try_image(2, LoadHomeCover { id, original }));
+        assert!(matches!(
+            client.worker.events.recv_timeout(Duration::from_secs(5))?,
+            WorkerEvent::Cover(2, CoverKey::Home(..), Some(_))
+        ));
+    }
+    client.run(RestoreHome(1005))?;
+    assert!(!homes(&mut client)?[0].modified);
+    assert_eq!(read_files()?, before);
+    Ok(())
+}
+
+#[test]
 fn permission_error_suggests_closing_game() {
     let error = io::Error::from(io::ErrorKind::PermissionDenied);
     assert!(error_message(&error.into()).contains("关闭游戏客户端"));

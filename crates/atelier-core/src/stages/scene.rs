@@ -389,7 +389,7 @@ impl Backdrop {
         disable_scene(
             &env,
             &mut files,
-            o.neutral_post || matches!(self.stage, 4 | 5 | 101 | 108),
+            o.neutral_post || super::requires_post_fix(self.stage),
             o.post_exposure,
         )?;
         for (i, f) in files {

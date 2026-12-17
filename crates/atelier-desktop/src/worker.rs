@@ -2,6 +2,7 @@
 //! receives values and decoded pixels only, never an AtelierContext or its locks.
 mod audio;
 mod cards;
+mod stages_homes;
 use crate::{
     assets::Assets,
     fonts, instance,
@@ -18,6 +19,7 @@ use atelier_core::{
 };
 pub use cards::*;
 use eframe::egui;
+pub use stages_homes::*;
 use std::sync::{mpsc::SyncSender, Arc};
 use std::{
     fs, io,
@@ -111,6 +113,28 @@ pub enum WorkerCommand {
     },
     SetGuideHidden(bool),
     Pick(Picker),
+    LoadStages,
+    LoadStageCover(u32),
+    OpenStage(u32),
+    PickStageImage(u32),
+    ApplyStage {
+        stage: u32,
+        image_png: Vec<u8>,
+        recipe: Option<stages::StageRecipe>,
+    },
+    RestoreStage(u32),
+    CrossServerImportStage(u32),
+    LoadHomes,
+    LoadHomeCover {
+        id: u32,
+        original: bool,
+    },
+    ApplyHome {
+        target: u32,
+        donor: u32,
+    },
+    RestoreHome(u32),
+    CrossServerImportHome(u32),
     LoadLibrary,
     LoadCardThumb {
         card_id: i64,
@@ -210,11 +234,18 @@ pub enum WorkerEvent {
     State(Snapshot),
     TransferProgress { percent: f32, label: String },
     Image(u64, GalleryImage),
+    Cover(u64, CoverKey, Option<DecodedImage>),
     Finished(Result<Output, String>),
 }
 
 pub enum Output {
     Card(Box<CardOutput>),
+    Stages(Vec<stages::StageStatus>),
+    Stage(Box<OpenedStage>),
+    StageImage(StageImage),
+    StageChanged(u32, String),
+    Homes(Vec<home::HomeEntry>),
+    HomeChanged(String),
     Ready,
     Saved,
     Switched,
@@ -247,7 +278,9 @@ impl Worker {
     pub fn try_image(&self, epoch: u64, command: WorkerCommand) -> bool {
         let queue = match command {
             WorkerCommand::LoadCardHover { .. } => &self.hover,
-            WorkerCommand::LoadCardThumb { .. } => &self.thumbs,
+            WorkerCommand::LoadCardThumb { .. }
+            | WorkerCommand::LoadStageCover(_)
+            | WorkerCommand::LoadHomeCover { .. } => &self.thumbs,
             _ => return false,
         };
         queue.try_send((epoch, command)).is_ok()
@@ -274,10 +307,18 @@ impl Worker {
                                 hover_rx.try_recv().or_else(|_| thumb_rx.try_recv())
                             {
                                 if let Some(s) = &session {
-                                    reporter.send(WorkerEvent::Image(
-                                        epoch,
-                                        cards::gallery_image(&s.core, job),
-                                    ));
+                                    reporter.send(match job {
+                                        WorkerCommand::LoadStageCover(id) => {
+                                            CoverKey::Stage(id).decode(&s.core, epoch)
+                                        }
+                                        WorkerCommand::LoadHomeCover { id, original } => {
+                                            CoverKey::Home(id, original).decode(&s.core, epoch)
+                                        }
+                                        _ => WorkerEvent::Image(
+                                            epoch,
+                                            cards::gallery_image(&s.core, job),
+                                        ),
+                                    });
                                 }
                                 continue;
                             }
@@ -354,6 +395,7 @@ struct Session {
     _instance: instance::Instance,
     audio_tools: Option<PathBuf>,
     player: audio::Player,
+    stage_source: Option<(u32, Vec<u8>)>,
 }
 impl Session {
     fn open(data: Option<PathBuf>, out: &Reporter) -> Result<Self> {
@@ -369,6 +411,7 @@ impl Session {
             core,
             _instance: guard,
             audio_tools: assets.audio(),
+            stage_source: None,
             player: audio::Player::default(),
         })
     }
@@ -478,8 +521,19 @@ impl Session {
                     target_path.display()
                 )));
             }
+            LoadStages
+            | OpenStage(_)
+            | PickStageImage(_)
+            | ApplyStage { .. }
+            | RestoreStage(_)
+            | CrossServerImportStage(_)
+            | LoadHomes
+            | ApplyHome { .. }
+            | RestoreHome(_)
+            | CrossServerImportHome(_) => return self.workshop_command(command),
             other => return self.card_command(other),
         };
+        self.stage_source = None;
         out.send(WorkerEvent::State(Snapshot::read(core)));
         Ok(result)
     }

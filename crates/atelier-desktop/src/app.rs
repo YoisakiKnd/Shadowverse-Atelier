@@ -1,6 +1,12 @@
 use crate::{
     theme::*,
-    views::{card_editor::CardEditor, library::Library},
+    views::{
+        card_editor::CardEditor,
+        gallery::CoverCache,
+        homes::Homes,
+        library::Library,
+        stages::{StageEditor, Stages},
+    },
     worker::*,
 };
 use atelier_core::packs::{PackAction, PackScope};
@@ -14,15 +20,17 @@ pub enum Route {
     Library,
     CardEditor(i64),
     Stages,
+    StageEditor(u32),
     Homes,
+    HomeEditor(u32),
 }
 impl Route {
     pub fn title(self) -> &'static str {
         match self {
             Self::Home => "影之工坊",
             Self::Library | Self::CardEditor(_) => "卡牌",
-            Self::Stages => "背景",
-            Self::Homes => "主界面",
+            Self::Stages | Self::StageEditor(_) => "背景",
+            Self::Homes | Self::HomeEditor(_) => "主界面",
         }
     }
 }
@@ -39,7 +47,7 @@ impl Navigation {
             self.0.push(route);
         }
     }
-    fn back(&mut self) {
+    pub fn back(&mut self) {
         self.0.pop();
     }
 }
@@ -50,11 +58,16 @@ pub enum Dialog {
     Guide,
     Diagnostics,
     Confirm,
+    DiscardStage,
     Notice,
 }
 
 pub struct AtelierApp {
-    worker: Worker,
+    pub worker: Worker,
+    pub stages: Stages,
+    pub homes: Homes,
+    pub cover_cache: CoverCache,
+    refresh_gallery: bool,
     mode: ThemeMode,
     fonts: Option<bool>,
     closing: bool,
@@ -82,6 +95,10 @@ impl AtelierApp {
     pub fn new(ctx: &egui::Context, data: Option<PathBuf>) -> std::io::Result<Self> {
         apply_theme(ctx, ThemeMode::Light);
         let mut app = Self {
+            stages: Default::default(),
+            homes: Default::default(),
+            cover_cache: Default::default(),
+            refresh_gallery: false,
             worker: Worker::spawn(ctx.clone(), data)?,
             mode: ThemeMode::Light,
             fonts: None,
@@ -212,6 +229,31 @@ impl AtelierApp {
                     self.editor.receive(ctx, output);
                 }
             },
+            Ok(Output::Stages(entries)) => self.stages.entries = entries,
+            Ok(Output::Stage(stage)) => {
+                self.nav.visit(Route::StageEditor(stage.status.id));
+                if let Some(item) = self
+                    .stages
+                    .entries
+                    .iter_mut()
+                    .find(|s| s.id == stage.status.id)
+                {
+                    *item = stage.status;
+                }
+                self.stages.editor = StageEditor::new(ctx, *stage);
+            }
+            Ok(Output::StageImage(src)) => self.stages.editor.set_image(ctx, src),
+            Ok(Output::StageChanged(id, message)) => {
+                self.notify(false, message);
+                self.submit(WorkerCommand::OpenStage(id));
+            }
+            Ok(Output::Homes(entries)) => self.homes.entries = entries,
+            Ok(Output::HomeChanged(message)) => {
+                self.cover_cache.clear();
+                self.homes.original = false;
+                self.notify(false, message);
+                self.submit(WorkerCommand::LoadHomes);
+            }
             Ok(Output::Ready | Output::Picked(_, None)) => {}
             Ok(Output::Picked(kind, Some(path))) => self.picked(kind, path),
             Ok(Output::Saved) => {
@@ -266,7 +308,15 @@ impl AtelierApp {
                     }
                 }
                 Ok(WorkerEvent::Image(epoch, result)) => self.library.receive(ctx, epoch, result),
+                Ok(WorkerEvent::Cover(epoch, key, image)) => {
+                    self.cover_cache.receive(ctx, epoch, key, image)
+                }
                 Ok(WorkerEvent::State(state)) => {
+                    self.cover_cache.clear();
+                    self.stages = Stages::default();
+                    self.homes = Homes::default();
+                    self.refresh_gallery =
+                        matches!(self.nav.current(), Route::Stages | Route::Homes);
                     self.library.invalidate();
                     self.state = state;
                     self.ready = true;
@@ -292,16 +342,24 @@ impl AtelierApp {
             .show(ctx, |ui| {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add_space(25.);
-                    let editing = matches!(self.nav.current(), Route::CardEditor(_));
+                    let editing = matches!(
+                        self.nav.current(),
+                        Route::CardEditor(_) | Route::StageEditor(_) | Route::HomeEditor(_)
+                    );
                     if self.nav.current() != Route::Home
                         && ui
                             .add_enabled_ui(!self.busy, |ui| pill_button(ui, "‹ 返回"))
                             .inner
                             .clicked()
                     {
-                        if editing {
+                        if matches!(self.nav.current(), Route::CardEditor(_)) {
                             self.editor.back();
+                        } else if matches!(self.nav.current(), Route::StageEditor(_))
+                            && self.stages.editor.dirty
+                        {
+                            self.dialogs.push(Dialog::DiscardStage);
                         } else {
+                            self.stages.editor = StageEditor::default();
                             self.nav.back();
                         }
                     }
@@ -398,27 +456,41 @@ impl AtelierApp {
             if self.fonts == Some(false) {
                 ui.label("Chinese font not found. Install Noto Sans CJK SC and restart.");
             }
-            match self.nav.current() {
-                Route::Library => return self.library_view(ui),
-                Route::CardEditor(_) => return self.card_view(ui),
-                _ => {}
+            if self.refresh_gallery && !self.busy && self.dialogs.is_empty() {
+                self.refresh_gallery = false;
+                match self.nav.current() {
+                    Route::Stages => self.submit(WorkerCommand::LoadStages),
+                    Route::Homes => self.submit(WorkerCommand::LoadHomes),
+                    _ => {}
+                }
             }
-            egui::ScrollArea::vertical()
-                .auto_shrink([false; 2])
-                .show(ui, |ui| match self.nav.current() {
-                    Route::Home => self.home(ui),
-                    route => {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(120.);
-                            ui.heading(route.title());
-                            ui.weak("编辑器将在后续任务接入");
-                            if pill_button(ui, "返回首页").clicked() {
-                                self.nav.visit(Route::Home);
-                            }
-                        });
-                    }
-                });
+            if self.busy
+                && matches!(
+                    self.nav.current(),
+                    Route::Stages | Route::Homes | Route::StageEditor(_) | Route::HomeEditor(_)
+                )
+            {
+                ui.disable();
+            }
+            match self.nav.current() {
+                Route::Library => self.library_view(ui),
+                Route::CardEditor(_) => self.card_view(ui),
+                Route::Stages => self.stages_view(ui),
+                Route::StageEditor(id) => self.stage_view(ui, id),
+                Route::Homes => self.homes_view(ui),
+                Route::HomeEditor(id) => self.home_editor(ui, id),
+                Route::Home => {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| self.home(ui));
+                }
+            }
         });
+        if let Route::HomeEditor(id) = self.nav.current() {
+            if self.dialogs.is_empty() && self.homes.picker {
+                self.home_picker(ctx, id);
+            }
+        }
         if self.dialogs.is_empty() && matches!(self.nav.current(), Route::CardEditor(_)) {
             if let Some(command) = self.editor.modal(ctx, self.busy) {
                 self.submit(command);
@@ -491,6 +563,91 @@ fn gallery_and_modals_render_headlessly() -> anyhow::Result<()> {
         egui::FontId::monospace(15.),
     ] {
         assert!(ctx.fonts_mut(|f| f.has_glyphs(&font, "影之工坊设置主界面")));
+    }
+    Ok(())
+}
+
+#[test]
+fn workshop_routes_and_source_picker_render_headlessly() -> anyhow::Result<()> {
+    use atelier_core::{home::HomeEntry, stages::StageStatus};
+    let data = tempfile::tempdir()?;
+    let ctx = egui::Context::default();
+    let mut app = AtelierApp::new(&ctx, Some(data.path().to_owned()))?;
+    let start = std::time::Instant::now();
+    while app.busy {
+        app.poll(&ctx);
+        anyhow::ensure!(start.elapsed().as_secs() < 30, "bootstrap timeout");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    app.dialogs.clear();
+    app.stages.entries = (1..=20)
+        .map(|id| StageStatus {
+            id,
+            modified: id == 4,
+            has_backup: id == 4,
+        })
+        .collect();
+    app.homes.entries = (1..=20)
+        .map(|id| HomeEntry {
+            id,
+            name: format!("插画 {id}"),
+            available: id != 3,
+            modified: id == 1,
+            has_voice: true,
+        })
+        .collect();
+    app.homes.donor = Some(2);
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        for (route, picker) in [
+            (Route::Stages, false),
+            (Route::StageEditor(4), false),
+            (Route::Homes, false),
+            (Route::HomeEditor(1), false),
+            (Route::HomeEditor(1), true),
+        ] {
+            app.nav.visit(route);
+            app.homes.picker = picker;
+            egui::__run_test_ctx(|ctx| {
+                apply_theme(ctx, mode);
+                app.stages.editor = StageEditor::new(
+                    ctx,
+                    OpenedStage {
+                        status: app.stages.entries[3],
+                        original: Some((32, 18)),
+                        current: Some((32, 18)),
+                        auto_fix: true,
+                        recipe: Some(atelier_core::stages::StageRecipe {
+                            compatibility: true,
+                            ..Default::default()
+                        }),
+                        source: Some(StageImage {
+                            size: (32, 18),
+                            pixels: egui::ColorImage::filled([32, 18], egui::Color32::BLUE),
+                        }),
+                    },
+                );
+                app.render(ctx);
+                if picker {
+                    assert!(ctx.memory(|m| m.area_rect("home-donor")).is_some());
+                }
+            });
+        }
+        apply_theme(&ctx, mode);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(820., 570.));
+        for _ in 0..3 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| app.render(ctx),
+            );
+        }
+        let picker = ctx.memory(|m| m.area_rect("home-donor")).unwrap();
+        assert!(
+            screen.contains_rect(picker),
+            "source picker overflow: {picker:?}"
+        );
     }
     Ok(())
 }

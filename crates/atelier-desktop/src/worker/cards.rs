@@ -70,7 +70,7 @@ pub fn library(core: &AtelierContext) -> Result<LibraryData> {
 fn lookup(core: &AtelierContext, id: i64) -> Result<&CardEntry> {
     core.cards.iter().find(|c| c.id == id).context("未找到卡牌")
 }
-fn pixels(img: &RgbaImage) -> DecodedImage {
+pub(super) fn pixels(img: &RgbaImage) -> DecodedImage {
     egui::ColorImage::from_rgba_unmultiplied(
         [img.width() as usize, img.height() as usize],
         img.as_raw(),

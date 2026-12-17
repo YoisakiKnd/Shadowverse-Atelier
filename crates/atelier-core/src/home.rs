@@ -16,8 +16,8 @@ use atelier_master::{
     schema::{HomeIllustrationMaster, MasterTextLabel},
 };
 pub use bundle::{
-    build_home_replacement, embed_home_dependencies, home_cover_png, retarget_home_bundle,
-    validate_home_bundle,
+    build_home_replacement, embed_home_dependencies, home_cover_png, home_preview_png,
+    retarget_home_bundle, validate_home_bundle,
 };
 use serde::Serialize;
 use std::{
@@ -139,7 +139,15 @@ fn event_slots(data: &[u8], id: u32) -> Result<BTreeMap<usize, (pck::MediaKey, V
     }
     Ok(mapped)
 }
-fn commit(ctx: &AtelierContext, id: u32, donor: Option<u32>) -> Result<usize> {
+pub struct HomeCommit {
+    pub writes: usize,
+    pub voice_clips: usize,
+    pub subtitles_updated: bool,
+}
+
+fn commit(ctx: &AtelierContext, id: u32, donor: Option<u32>) -> Result<HomeCommit> {
+    ensure!(donor != Some(id), "不能使用目标自身作为来源");
+    let mut voice_clips = 0;
     let _guard = ctx.operation_lock.lock().unwrap_or_else(|e| e.into_inner());
     let owner = format!("主界面-{id}");
     let name = resource(id);
@@ -177,6 +185,7 @@ fn commit(ctx: &AtelierContext, id: u32, donor: Option<u32>) -> Result<usize> {
             }
         }
         ensure!(!changes.is_empty(), "主界面语音事件格式不兼容 {lang}");
+        voice_clips += changes.len();
         put_asset(
             ctx,
             &mut tx,
@@ -185,19 +194,32 @@ fn commit(ctx: &AtelierContext, id: u32, donor: Option<u32>) -> Result<usize> {
             pck::replace_media(&base, &changes)?,
         )?;
     }
-    if let Some(data) = prepare_home_text_patch(ctx, id, donor, donor.is_none())? {
+    let patch = prepare_home_text_patch(ctx, id, donor, donor.is_none())?;
+    let subtitles_updated = patch.is_some();
+    if let Some(data) = patch {
         put_asset(ctx, &mut tx, &owner, MASTER, data)?;
         master_edits::stage_edits(ctx, &mut tx, &BTreeSet::from([owner]))?;
     }
-    tx.commit(|_| {})
+    Ok(HomeCommit {
+        writes: tx.commit(|_| {})?,
+        voice_clips,
+        subtitles_updated,
+    })
+}
+pub fn commit_home_replacement_report(
+    ctx: &AtelierContext,
+    target: u32,
+    donor: u32,
+) -> Result<HomeCommit> {
+    commit(ctx, target, Some(donor))
 }
 pub fn commit_home_replacement(
     ctx: &AtelierContext,
     target_id: u32,
     donor_id: u32,
 ) -> Result<usize> {
-    commit(ctx, target_id, Some(donor_id))
+    Ok(commit_home_replacement_report(ctx, target_id, donor_id)?.writes)
 }
 pub fn restore_home(ctx: &AtelierContext, target_id: u32) -> Result<usize> {
-    commit(ctx, target_id, None)
+    Ok(commit(ctx, target_id, None)?.writes)
 }

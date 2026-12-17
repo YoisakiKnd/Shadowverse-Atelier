@@ -223,8 +223,11 @@ impl AtelierApp {
                             Color32::WHITE,
                         );
                         if response.clicked() && !self.busy {
-                            if route == Route::Library {
-                                self.library.invalidate();
+                            match route {
+                                Route::Library => self.library.invalidate(),
+                                Route::Stages => self.submit(WorkerCommand::LoadStages),
+                                Route::Homes => self.submit(WorkerCommand::LoadHomes),
+                                _ => unreachable!(),
                             }
                             self.nav.visit(route);
                         }

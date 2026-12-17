@@ -1,9 +1,12 @@
 pub mod card_editor;
 mod diagnostics;
+pub mod gallery;
 mod guide;
 mod home;
+pub mod homes;
 pub mod library;
 mod settings;
+pub mod stages;
 
 use crate::{
     app::{AtelierApp, Dialog},
@@ -59,6 +62,19 @@ impl AtelierApp {
                                         if let Some((_, command)) = self.confirmation.take() {
                                             self.submit(command);
                                         }
+                                    }
+                                });
+                            }
+                            Dialog::DiscardStage => {
+                                ui.heading("放弃尚未写入的背景更改？");
+                                ui.horizontal(|ui| {
+                                    if pill_button(ui, "继续编辑").clicked() {
+                                        self.dialogs.pop();
+                                    }
+                                    if danger_pill_button(ui, "放弃并返回").clicked() {
+                                        self.dialogs.pop();
+                                        self.stages.editor = Default::default();
+                                        self.nav.back();
                                     }
                                 });
                             }
