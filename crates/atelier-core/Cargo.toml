@@ -1,0 +1,13 @@
+[package]
+name = "atelier-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+atelier-master = { path = "../atelier-master" }
+atelier-unity = { path = "../atelier-unity" }
+atelier-tex = { path = "../atelier-tex" }
+atelier-audio = { path = "../atelier-audio" }
+
+[lints]
+workspace = true

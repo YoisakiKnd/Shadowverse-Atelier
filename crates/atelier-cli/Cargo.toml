@@ -1,0 +1,10 @@
+[package]
+name = "atelier-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+atelier-core = { path = "../atelier-core" }
+
+[lints]
+workspace = true

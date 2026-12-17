@@ -1,0 +1,7 @@
+[package]
+name = "atelier-unity"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
