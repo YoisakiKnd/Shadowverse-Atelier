@@ -1,25 +1,182 @@
-//! 命令行入口，负责参数解析和结果展示，后续通过 atelier-core 执行操作。
+//! Phase 1 离线差分验证入口。
+use atelier_master::{
+    battle_field::{self, Coordinates, FieldEdit, Target},
+    catalog::load_catalog,
+    crypto,
+    master_memory::MasterMemory,
+    rename,
+    schema::{CardMaster, CardText, MasterTextLabel},
+};
+use clap::{Parser, Subcommand};
+use serde_json::json;
+use std::{collections::BTreeMap, fs, path::PathBuf, process::ExitCode};
 
-use std::process::ExitCode;
+#[derive(Parser)]
+#[command(version = atelier_core::VERSION, about = "离线资源与 MasterMemory 工具")]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// 加解密资源，跳过前 0x100 字节
+    Xor {
+        #[arg(long = "in")]
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        base_hex: String,
+        #[arg(long, allow_negative_numbers = true)]
+        seed: i64,
+    },
+    /// 查看和编辑 MasterMemory
+    #[command(subcommand)]
+    Master(Master),
+}
+#[derive(Subcommand)]
+enum Master {
+    /// 输出表行数、各状态卡牌名与取景坐标、聚合卡库 JSON
+    Inspect { input: PathBuf },
+    /// 写入以逗号分隔的十二个坐标
+    PatchFields {
+        input: PathBuf,
+        #[arg(long)]
+        card: i64,
+        #[arg(long, allow_hyphen_values = true, value_parser = parse_coordinates)]
+        values: Coordinates,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// 修改卡名和相关说明，可同时修改召唤物名
+    Rename {
+        input: PathBuf,
+        #[arg(long)]
+        card: i64,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        summon: Option<String>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
 
-const HELP: &str = "atelier-cli (Phase 0)\n\
-Usage: atelier-cli [--help | --version]\n\n\
-Options:\n  -h, --help     Show this help\n  -V, --version  Show version";
+fn parse_coordinates(input: &str) -> Result<Coordinates, String> {
+    input
+        .split(',')
+        .map(|part| {
+            // 与旧版一致，先检查输入范围，再舍入到 float32。
+            part.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.abs() <= 10.)
+                .map(|v| v as f32)
+                .ok_or_else(|| format!("无效坐标 {part}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|_| "需要 12 个坐标".into())
+}
 
-fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    match args.as_slice() {
-        [] => println!("{HELP}"),
-        [flag] if flag == "--help" || flag == "-h" => println!("{HELP}"),
-        [flag] if flag == "--version" || flag == "-V" => {
-            println!("atelier-cli {}", atelier_core::VERSION)
+fn inspect(data: &[u8]) -> atelier_master::Result<serde_json::Value> {
+    let master = MasterMemory::parse(data)?;
+    let tables = master
+        .toc()
+        .keys()
+        .map(|name| Ok((name, master.row_count(name)?)))
+        .collect::<atelier_master::Result<BTreeMap<_, _>>>()?;
+    let coords = battle_field::resource_fields(&master)?;
+    let labels: BTreeMap<_, _> = MasterTextLabel::read(&master)?
+        .into_iter()
+        .map(|r| (r.key, r.text))
+        .collect();
+    let keys: BTreeMap<_, _> = CardText::read(&master)?
+        .into_iter()
+        .map(|r| (r.id, r.name))
+        .collect();
+    let cards = CardMaster::read(&master)?
+        .into_iter()
+        .map(|c| {
+            let name = keys
+                .get(&c.id)
+                .and_then(|key| labels.get(key))
+                .or_else(|| labels.get(&format!("CN_{}", c.id)))
+                .cloned()
+                .unwrap_or_else(|| c.id.to_string());
+            json!({"id":c.id,"name":name,"resourceId":c.resource,"fields":coords.get(&c.resource)})
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"tables":tables,"cards":cards,"catalog":load_catalog(data)?}))
+}
+fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
+    match command {
+        Command::Xor {
+            input,
+            out,
+            base_hex,
+            seed,
+        } => {
+            let mut bytes = fs::read(input)?;
+            crypto::xor_in_place(
+                &mut bytes,
+                &crypto::build_keystream(&hex::decode(base_hex)?, seed)?,
+            )?;
+            fs::write(out, bytes)?;
         }
-        _ => {
-            eprintln!("Invalid arguments. Try 'atelier-cli --help'.");
-            return ExitCode::from(2);
+        Command::Master(Master::Inspect { input }) => println!("{}", inspect(&fs::read(input)?)?),
+        Command::Master(Master::PatchFields {
+            input,
+            card,
+            values,
+            out,
+        }) => {
+            let data = fs::read(input)?;
+            let target = Target::Card(card);
+            let edit = FieldEdit::new(battle_field::fields(&data, target)?, values);
+            fs::write(out, battle_field::patch_fields(&data, target, &edit)?)?;
+        }
+        Command::Master(Master::Rename {
+            input,
+            card,
+            name,
+            summon,
+            out,
+        }) => {
+            let mut data = rename::rename_card(&fs::read(input)?, card, &name, None)?;
+            if let Some(title) = summon {
+                data = rename::rename_summon(&data, &title)?;
+            }
+            fs::write(out, data)?;
         }
     }
+    Ok(())
+}
+fn main() -> ExitCode {
+    if std::env::args_os().len() == 1 {
+        use clap::CommandFactory;
+        return match Args::command().print_help() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
+    if let Err(err) = run(Args::parse().command) {
+        eprintln!("{err}");
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
+}
+
+#[test]
+fn coordinates_checked_before_rounding() {
+    for bad in ["NaN", "inf", "-10.00000001", "10.01"] {
+        assert!(parse_coordinates(&[bad; 12].join(",")).is_err());
+    }
+    assert!(parse_coordinates("1,2").is_err());
+    assert_eq!(
+        parse_coordinates(&["-10"; 12].join(",")).unwrap(),
+        [-10.; 12]
+    );
 }
 
 #[test]

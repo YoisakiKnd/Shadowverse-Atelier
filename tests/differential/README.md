@@ -1,6 +1,6 @@
 # Phase 1–2 差分测试
 
-在仓库根目录运行。Phase 0 的 `atelier-cli` 仅提供 `--help` 和 `--version`。当前由 Python 生成合成输入、调用 `desktop_app/` 的读写函数并校验结果。全程无需游戏安装目录。
+在仓库根目录运行。`verify_master.py` 使用 Cargo 构建并定位当前的 `atelier-cli`，将 Rust 输出交给 `desktop_app/` 反读，与旧版写入结果和 `golden.json` 比较。全程使用合成输入，无需游戏安装目录。
 
 ## 复现基线
 
@@ -11,11 +11,15 @@ python3.13 -m venv .venv
 .venv/bin/python -m pip install pip==24.3.1
 .venv/bin/python -m pip install lz4==4.4.5 msgpack==1.2.4 pycryptodomex==3.24.2 UnityPy==1.25.4
 .venv/bin/python shared/fixtures/generate_fixtures.py --verify
-cargo build --offline -p atelier-cli
-target/debug/atelier-cli --version
+cargo build --locked -p atelier-cli
+.venv/bin/python tests/differential/verify_master.py
 ```
 
 安装依赖后可离线运行。`--verify` 在内存和临时目录中重建并自检，逐字节比较 `shared/fixtures/generated/` 中的全部预期文件，差异会导致非零退出。仅在有意更新向量时运行 `--generate`，同时审阅脚本、产物和 `golden.json` 的变化。固定的 salt 和 nonce 仅用于该测试向量。
+
+## Phase 1 验证范围
+
+脚本自动禁用 Python 字节码缓存。正负 seed 均检查双向 XOR 和 SHA-256。MasterMemory 验证七张表、五个卡牌状态、聚合卡库、取景联动和纹章隔离，以及卡名和召唤物改名涉及的八条标签。允许目标表 LZ4 压缩结果不同，解压后的字节和其他表的原始压缩块必须完全一致。临时输出在成功时删除，失败时打印保留目录。
 
 ## 接入后续 CLI 子命令
 
