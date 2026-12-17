@@ -4,11 +4,13 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+atelier-audio = { path = "../atelier-audio" }
 atelier-core = { path = "../atelier-core" }
 atelier-master = { path = "../atelier-master" }
 clap = { version = "4", features = ["derive"] }
 hex = "0.4"
 serde_json = "1"
+sha2 = "0.10"
 
 [lints]
 workspace = true

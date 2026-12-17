@@ -1,4 +1,6 @@
 //! Phase 1 离线差分验证入口。
+mod voice;
+
 use atelier_master::{
     battle_field::{self, Coordinates, FieldEdit, Target},
     catalog::load_catalog,
@@ -7,7 +9,7 @@ use atelier_master::{
     rename,
     schema::{CardMaster, CardText, MasterTextLabel},
 };
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::json;
 use std::{collections::BTreeMap, fs, path::PathBuf, process::ExitCode};
 
@@ -33,6 +35,9 @@ enum Command {
     /// 查看和编辑 MasterMemory
     #[command(subcommand)]
     Master(Master),
+    /// 查看和替换 Wwise 语音包中的音轨
+    #[command(subcommand)]
+    Voice(voice::Voice),
 }
 #[derive(Subcommand)]
 enum Master {
@@ -109,8 +114,9 @@ fn inspect(data: &[u8]) -> atelier_master::Result<serde_json::Value> {
         .collect::<Vec<_>>();
     Ok(json!({"tables":tables,"cards":cards,"catalog":load_catalog(data)?}))
 }
-fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
-    match command {
+fn run(matches: &clap::ArgMatches) -> Result<(), Box<dyn std::error::Error>> {
+    match Args::from_arg_matches(matches)?.command {
+        Command::Voice(voice) => voice.run(matches)?,
         Command::Xor {
             input,
             out,
@@ -154,13 +160,12 @@ fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
 }
 fn main() -> ExitCode {
     if std::env::args_os().len() == 1 {
-        use clap::CommandFactory;
         return match Args::command().print_help() {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
         };
     }
-    if let Err(err) = run(Args::parse().command) {
+    if let Err(err) = run(&Args::command().get_matches()) {
         eprintln!("{err}");
         return ExitCode::FAILURE;
     }
