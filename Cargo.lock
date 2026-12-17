@@ -79,6 +79,7 @@ dependencies = [
  "atelier-audio",
  "atelier-core",
  "atelier-master",
+ "atelier-unity",
  "clap",
  "hex",
  "serde_json",
@@ -130,6 +131,11 @@ version = "2.0.0-alpha.0"
 [[package]]
 name = "atelier-unity"
 version = "2.0.0-alpha.0"
+dependencies = [
+ "lz4_flex",
+ "lzma-rs",
+ "thiserror",
+]
 
 [[package]]
 name = "autocfg"

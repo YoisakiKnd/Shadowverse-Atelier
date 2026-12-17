@@ -1,4 +1,5 @@
 //! Phase 1 离线差分验证入口。
+mod unity;
 mod voice;
 
 use atelier_master::{
@@ -35,6 +36,9 @@ enum Command {
     /// 查看和编辑 MasterMemory
     #[command(subcommand)]
     Master(Master),
+    /// 查看、编辑和合并 UnityFS 资源包
+    #[command(subcommand)]
+    Unity(unity::Unity),
     /// 查看和替换 Wwise 语音包中的音轨
     #[command(subcommand)]
     Voice(voice::Voice),
@@ -116,6 +120,7 @@ fn inspect(data: &[u8]) -> atelier_master::Result<serde_json::Value> {
 }
 fn run(matches: &clap::ArgMatches) -> Result<(), Box<dyn std::error::Error>> {
     match Args::from_arg_matches(matches)?.command {
+        Command::Unity(unity) => unity.run()?,
         Command::Voice(voice) => voice.run(matches)?,
         Command::Xor {
             input,
