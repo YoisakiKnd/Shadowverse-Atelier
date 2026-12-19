@@ -4,6 +4,7 @@ mod app;
 mod assets;
 mod fonts;
 mod instance;
+mod motion;
 mod theme;
 mod views;
 mod widgets;

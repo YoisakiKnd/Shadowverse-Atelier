@@ -53,17 +53,25 @@ pub fn show(ui: &mut Ui, editor: &mut CardEditor) {
         return;
     }
     ui.add_space(12.);
-    ui.horizontal(|ui| {
-        ui.heading("随从战场取景");
-        egui::ComboBox::from_id_salt("field-choice")
-            .selected_text(label(editor.field_group))
-            .show_ui(ui, |ui| {
-                for &group in editor.data.fields.keys() {
-                    ui.selectable_value(&mut editor.field_group, group, label(group));
-                }
-            });
-        ui.weak("拖动卡面调整位置");
-    });
+    let mut reset = false;
+    split_row(
+        ui,
+        38.,
+        |ui| {
+            ui.heading("随从战场取景");
+            egui::ComboBox::from_id_salt("field-choice")
+                .selected_text(label(editor.field_group))
+                .show_ui(ui, |ui| {
+                    for &group in editor.data.fields.keys() {
+                        ui.selectable_value(&mut editor.field_group, group, label(group));
+                    }
+                });
+            ui.weak("拖动卡面调整位置");
+        },
+        |ui| {
+            reset = pill_button(ui, "恢复默认取景").clicked();
+        },
+    );
     let group = editor.field_group;
     let Some(field) = editor.data.fields.get(&group) else {
         return;
@@ -86,7 +94,12 @@ pub fn show(ui: &mut Ui, editor: &mut CardEditor) {
             card_frame(col).show(col, |ui| {
                 ui.strong(["进化前", "进化后", "超进化"][state]);
                 let size = ui.available_width().min(286.);
-                let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::drag());
+                ui.set_width(ui.available_width());
+                let (rect, response) = ui
+                    .vertical_centered(|ui| {
+                        ui.allocate_exact_size(Vec2::splat(size), Sense::drag())
+                    })
+                    .inner;
                 ui.painter()
                     .rect_filled(rect, 5, ui.visuals().extreme_bg_color);
                 let face = editor.data.slots.iter().position(|s| {
@@ -94,20 +107,29 @@ pub fn show(ui: &mut Ui, editor: &mut CardEditor) {
                         && s.variant == group
                         && s.state == u8::from(state != 0)
                 });
-                let Some(index) = face else {
-                    ui.weak("无对应卡面");
-                    return;
-                };
                 let uv = &mut value[state * 4..state * 4 + 4];
                 let mut scale = uv[0];
-                let changed = ui
-                    .add(
+                ui.spacing_mut().slider_width = (size - 116.).max(65.);
+                let changed = toolbar_row(ui, CONTROL_H, |ui| {
+                    ui.add_enabled(
+                        face.is_some(),
                         egui::Slider::new(&mut scale, 0.1..=1.5)
                             .clamping(egui::SliderClamping::Edits)
                             .step_by(0.001)
                             .text("范围"),
                     )
-                    .changed();
+                    .changed()
+                });
+                let Some(index) = face else {
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "无对应卡面",
+                        egui::FontId::proportional(15.),
+                        ui.visuals().weak_text_color(),
+                    );
+                    return;
+                };
                 if response.dragged() || changed {
                     adjust(uv, state, response.drag_delta() / size, scale);
                 }
@@ -127,7 +149,7 @@ pub fn show(ui: &mut Ui, editor: &mut CardEditor) {
             });
         }
     });
-    if pill_button(ui, "恢复默认取景").clicked() {
+    if reset {
         value = defaults;
     }
     let patch = edit(before, value);

@@ -1,7 +1,10 @@
+use crate::motion::{hover_t, lerp_color, press_t};
 use eframe::egui::{
-    self, vec2, Button, Color32, CornerRadius, FontId, Frame, Margin, Response, RichText, Stroke,
-    TextStyle, Ui, Visuals,
+    self, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Response,
+    Sense, Stroke, StrokeKind, TextStyle, Ui, Visuals,
 };
+
+pub const CONTROL_H: f32 = 34.;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -64,8 +67,8 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     ctx.style_mut_of(theme, |s| {
         s.visuals = v;
         s.spacing.item_spacing = vec2(10., 10.);
-        s.spacing.button_padding = vec2(16., 7.);
-        s.spacing.interact_size.y = 30.;
+        s.spacing.button_padding = vec2(14., 6.);
+        s.spacing.interact_size.y = CONTROL_H;
         s.spacing.window_margin = Margin::same(22);
         for (style, size) in [
             (TextStyle::Body, 15.),
@@ -80,21 +83,132 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
 pub fn accent(ui: &Ui) -> Color32 {
     ui.visuals().selection.bg_fill
 }
-fn pill(ui: &mut Ui, label: &str, fill: Option<Color32>) -> Response {
-    let text = RichText::new(label).strong();
-    let button = if let Some(bg) = fill {
-        Button::new(text.color(Color32::WHITE))
-            .fill(bg)
-            .stroke(Stroke::NONE)
-    } else {
-        Button::new(text)
-    };
-    ui.add(
-        button
-            .min_size(vec2(64., 36.))
-            .corner_radius(CornerRadius::same(18)),
+pub fn toolbar_row<R>(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), height),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_min_height(height);
+            add_contents(ui)
+        },
     )
-    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .inner
+}
+pub fn split_row(
+    ui: &mut Ui,
+    height: f32,
+    left: impl FnOnce(&mut Ui),
+    right: impl FnOnce(&mut Ui),
+) {
+    toolbar_row(ui, height, |ui| {
+        left(ui);
+        ui.with_layout(Layout::right_to_left(Align::Center), right);
+    });
+}
+pub fn action_separator(ui: &mut Ui) {
+    ui.add_space(6.);
+    ui.separator();
+    ui.add_space(6.);
+}
+pub fn action_row_right(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    action_separator(ui);
+    split_row(ui, CONTROL_H, |_| {}, add_contents);
+}
+pub fn page_container(ui: &mut Ui, max_width: f32, add_contents: impl FnOnce(&mut Ui)) {
+    let area = ui.available_rect_before_wrap();
+    let pad = ((area.width() - max_width) / 2.).max(24.);
+    let rect = area.shrink2(vec2(pad, 20.));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_width(rect.width());
+        add_contents(ui);
+    });
+    ui.add_space(20.);
+}
+pub fn fixed_label(ui: &mut Ui, width: f32, label: &str) {
+    row_label(ui, width, label, 15.);
+}
+pub fn row_label(ui: &mut Ui, width: f32, label: &str, size: f32) {
+    let galley = egui::WidgetText::from(egui::RichText::new(label).size(size)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        width,
+        TextStyle::Body,
+    );
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, CONTROL_H.max(galley.size().y)), Sense::hover());
+    if galley.elided {
+        response.on_hover_text(label);
+    }
+    ui.painter().galley(
+        rect.left_center() - vec2(0., galley.size().y / 2.),
+        galley,
+        ui.visuals().text_color(),
+    );
+}
+pub fn styled_text_edit(ui: &mut Ui, text: &mut String, width: f32, hint: &str) -> Response {
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let r = ui.add(
+        egui::TextEdit::singleline(text)
+            .frame(false)
+            .margin(Margin::symmetric(10, 0))
+            .vertical_align(Align::Center)
+            .min_size(vec2(0., CONTROL_H))
+            .desired_width((width - 20.).max(0.))
+            .hint_text(hint),
+    );
+    let t = hover_t(ui, r.id, r.has_focus());
+    let edge = lerp_color(ui.visuals().widgets.inactive.bg_stroke.color, accent(ui), t);
+    ui.painter().set(
+        bg,
+        egui::Shape::rect_filled(r.rect, 9, ui.visuals().panel_fill),
+    );
+    ui.painter()
+        .rect_stroke(r.rect, 9, (1. + t, edge), StrokeKind::Inside);
+    r
+}
+pub fn pill_width(ui: &Ui, label: &str) -> f32 {
+    let text = ui.painter().layout_no_wrap(
+        label.into(),
+        TextStyle::Button.resolve(ui.style()),
+        Color32::WHITE,
+    );
+    (text.size().x + 2. * ui.spacing().button_padding.x)
+        .ceil()
+        .max(68.)
+}
+fn pill(ui: &mut Ui, label: &str, fill: Option<Color32>) -> Response {
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(pill_width(ui, label), CONTROL_H), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let t = hover_t(ui, response.id, response.hovered() || response.has_focus());
+    let down = press_t(ui, response.id, response.is_pointer_button_down_on());
+    let rect = rect.shrink(down).translate(vec2(0., down));
+    let widgets = &ui.visuals().widgets;
+    let (bg, edge, text) = if let Some(base) = fill {
+        (
+            lerp_color(base, Color32::BLACK, 0.10 * t + 0.08 * down),
+            lerp_color(base, Color32::BLACK, 0.22 * t),
+            Color32::WHITE,
+        )
+    } else {
+        (
+            lerp_color(widgets.inactive.bg_fill, widgets.hovered.bg_fill, t),
+            lerp_color(widgets.inactive.bg_stroke.color, accent(ui), t),
+            ui.visuals().strong_text_color(),
+        )
+    };
+    ui.painter()
+        .rect(rect, 17, bg, (1., edge), StrokeKind::Inside);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        TextStyle::Button.resolve(ui.style()),
+        text,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 pub fn pill_button(ui: &mut Ui, label: &str) -> Response {
     pill(ui, label, None)
@@ -116,21 +230,50 @@ pub fn modal_frame(ctx: &egui::Context) -> Frame {
     Frame::window(&ctx.style()).corner_radius(14)
 }
 pub fn badge(ui: &mut Ui, label: &str) {
-    Frame::new()
-        .corner_radius(18)
-        .inner_margin(Margin::symmetric(12, 5))
-        .fill(ui.visuals().widgets.hovered.bg_fill)
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(label)
-                    .size(14.)
-                    .color(if ui.visuals().dark_mode {
-                        rgb(0xb7c8ff)
-                    } else {
-                        accent(ui)
-                    }),
-            );
+    let color = if ui.visuals().dark_mode {
+        rgb(0xb7c8ff)
+    } else {
+        accent(ui)
+    };
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.into(), FontId::proportional(14.), color);
+    let (rect, _) = ui.allocate_exact_size(vec2(text.size().x + 20., 26.), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 13, ui.visuals().widgets.hovered.bg_fill);
+    ui.painter()
+        .galley(rect.center() - text.size() / 2., text, color);
+}
+
+#[test]
+fn toolbar_controls_share_a_center_and_do_not_expand_the_row() {
+    let ctx = egui::Context::default();
+    apply_theme(&ctx, ThemeMode::Light);
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let top = ui.cursor().top();
+                let right = ui.available_rect_before_wrap().right();
+                split_row(
+                    ui,
+                    38.,
+                    |ui| {
+                        let rect = styled_text_edit(ui, &mut String::new(), 210., "search").rect;
+                        assert_eq!(rect.size(), vec2(210., CONTROL_H));
+                        assert_eq!(rect.center().y, top + 19.);
+                        badge(ui, "count");
+                    },
+                    |ui| {
+                        let rect = pill_button(ui, "next").rect;
+                        assert_eq!(rect.height(), CONTROL_H);
+                        assert_eq!(rect.right(), right);
+                        assert_eq!(rect.center().y, top + 19.);
+                    },
+                );
+                assert_eq!(ui.cursor().top(), top + 38. + ui.spacing().item_spacing.y);
+            });
         });
+    });
 }
 
 #[test]

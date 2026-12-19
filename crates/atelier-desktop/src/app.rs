@@ -1,4 +1,5 @@
 use crate::{
+    motion::RouteTransition,
     theme::*,
     views::{
         card_editor::CardEditor,
@@ -28,8 +29,8 @@ impl Route {
     pub fn title(self) -> &'static str {
         match self {
             Self::Home => "影之工坊",
-            Self::Library | Self::CardEditor(_) => "卡牌",
-            Self::Stages | Self::StageEditor(_) => "背景",
+            Self::Library | Self::CardEditor(_) => "卡牌工坊",
+            Self::Stages | Self::StageEditor(_) => "战斗背景",
             Self::Homes | Self::HomeEditor(_) => "主界面",
         }
     }
@@ -74,6 +75,8 @@ pub struct AtelierApp {
     pub state: Snapshot,
     pub ready: bool,
     pub busy: bool,
+    transition: RouteTransition,
+    reload_card: Option<i64>,
     pub nav: Navigation,
     pub library: Library,
     editor: CardEditor,
@@ -103,6 +106,8 @@ impl AtelierApp {
             mode: ThemeMode::Light,
             fonts: None,
             closing: false,
+            reload_card: None,
+            transition: Default::default(),
             nav: Default::default(),
             library: Default::default(),
             editor: Default::default(),
@@ -134,6 +139,14 @@ impl AtelierApp {
         if self.busy {
             return;
         }
+        self.reload_card = match &command {
+            WorkerCommand::TransferPack {
+                action: PackAction::Import | PackAction::Restore,
+                single_card,
+                ..
+            } => *single_card,
+            _ => None,
+        };
         self.busy = self.worker.commands.send(command).is_ok();
         if !self.busy {
             self.disconnected();
@@ -185,6 +198,14 @@ impl AtelierApp {
             Picker::Game => self.game = path.display().to_string(),
             Picker::Backup => self.backup = path.display().to_string(),
             Picker::Export => self.submit(self.transfer(PackAction::Export, Some(path))),
+            Picker::Import if matches!(self.nav.current(), Route::CardEditor(_)) => self.confirm(
+                format!(
+                    "仅导入「{}」的配置？请先关闭游戏。\n{}",
+                    self.editor.data.card.name,
+                    path.display()
+                ),
+                self.editor.transfer(PackAction::Import, Some(path)),
+            ),
             Picker::Import => self.confirm(
                 format!(
                     "将所选类别的配置写入{}游戏？请先关闭游戏。\n{}",
@@ -274,7 +295,12 @@ impl AtelierApp {
             }
             Ok(Output::GuideHidden(hidden)) => self.hidden = hidden,
             Ok(Output::Preview(json)) => self.preview = json,
-            Ok(Output::Message(message)) => self.notify(false, message),
+            Ok(Output::Message(message)) => {
+                self.notify(false, message);
+                if let Some(id) = self.reload_card.take() {
+                    self.submit(WorkerCommand::OpenCard(id));
+                }
+            }
             Err(message) => {
                 self.progress = None;
                 self.notify(true, message);
@@ -338,10 +364,18 @@ impl AtelierApp {
     fn header(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("navigation")
             .show_separator_line(false)
-            .exact_height(76.)
+            .exact_height(68.)
+            .frame(
+                egui::Frame::new()
+                    .fill(ctx.style().visuals.panel_fill)
+                    .inner_margin(egui::Margin::symmetric(24, 0)),
+            )
             .show(ctx, |ui| {
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add_space(25.);
+                toolbar_row(ui, 68., |ui| {
+                    let compact = ui.available_width() < 860.;
+                    if compact {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                    }
                     let editing = matches!(
                         self.nav.current(),
                         Route::CardEditor(_) | Route::StageEditor(_) | Route::HomeEditor(_)
@@ -364,21 +398,31 @@ impl AtelierApp {
                         }
                     }
                     ui.label(RichText::new("影之工坊").strong().size(21.));
-                    badge(ui, self.state.server.label());
+                    let configurable = self.ready && !self.busy && !editing;
+                    ui.add_enabled_ui(configurable, |ui| self.server_switch(ui));
+                    badge(
+                        ui,
+                        if self.state.connected {
+                            "已连接"
+                        } else {
+                            "未连接"
+                        },
+                    );
                     if self.busy {
                         ui.spinner();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(25.);
-                        ui.add_enabled_ui(self.ready && !self.busy && !editing, |ui| {
-                            if primary_pill_button(ui, "设置").clicked() {
-                                self.open_settings();
+                        ui.add_enabled_ui(self.ready && !self.busy, |ui| {
+                            if pill_button(ui, "诊断").clicked() {
+                                self.open_diagnostics();
                             }
                         });
                         let light = self.mode == ThemeMode::Light;
                         if pill_button(
                             ui,
-                            if light {
+                            if compact {
+                                "主题"
+                            } else if light {
                                 "深色模式"
                             } else {
                                 "浅色模式"
@@ -393,13 +437,17 @@ impl AtelierApp {
                             };
                             apply_theme(ctx, self.mode);
                         }
-                        ui.add_space(8.);
-                        ui.label(
-                            RichText::new("SHADOWVERSE ATELIER")
-                                .monospace()
-                                .size(14.)
-                                .color(accent(ui)),
-                        );
+                        ui.add_enabled_ui(configurable, |ui| {
+                            if primary_pill_button(ui, "设置").clicked() {
+                                self.open_settings();
+                            }
+                        });
+                        ui.add_enabled_ui(self.ready && !self.busy, |ui| {
+                            if pill_button(ui, if compact { "指南" } else { "使用指南" }).clicked()
+                            {
+                                self.dialogs.push(Dialog::Guide);
+                            }
+                        });
                     });
                 });
             });
@@ -417,6 +465,20 @@ impl AtelierApp {
                 let source = self.state.server.label();
                 self.confirm(
                     format!("将{source}已写入的单卡配置导入另一服？待写入内容不参与传输。请先关闭两服游戏。"),
+                    command,
+                );
+            } else if matches!(
+                command,
+                WorkerCommand::TransferPack {
+                    action: PackAction::Restore,
+                    ..
+                }
+            ) {
+                self.confirm(
+                    format!(
+                        "还原「{}」的单卡配置？请先关闭游戏。",
+                        self.editor.data.card.name
+                    ),
                     command,
                 );
             } else {
@@ -452,40 +514,47 @@ impl AtelierApp {
             return;
         }
         self.header(ctx);
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if self.fonts == Some(false) {
-                ui.label("Chinese font not found. Install Noto Sans CJK SC and restart.");
-            }
-            if self.refresh_gallery && !self.busy && self.dialogs.is_empty() {
-                self.refresh_gallery = false;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(ctx.style().visuals.panel_fill))
+            .show(ctx, |ui| {
+                self.transition.apply(ui, self.nav.current());
+                if self.fonts == Some(false) {
+                    ui.label("Chinese font not found. Install Noto Sans CJK SC and restart.");
+                }
+                if self.refresh_gallery && !self.busy && self.dialogs.is_empty() {
+                    self.refresh_gallery = false;
+                    match self.nav.current() {
+                        Route::Stages => self.submit(WorkerCommand::LoadStages),
+                        Route::Homes => self.submit(WorkerCommand::LoadHomes),
+                        _ => {}
+                    }
+                }
+                if self.busy
+                    && matches!(
+                        self.nav.current(),
+                        Route::Stages | Route::Homes | Route::StageEditor(_) | Route::HomeEditor(_)
+                    )
+                {
+                    ui.disable();
+                }
                 match self.nav.current() {
-                    Route::Stages => self.submit(WorkerCommand::LoadStages),
-                    Route::Homes => self.submit(WorkerCommand::LoadHomes),
-                    _ => {}
+                    Route::Library => self.library_view(ui),
+                    Route::CardEditor(_) => self.card_view(ui),
+                    Route::Stages => page_container(ui, 1320., |ui| self.stages_view(ui)),
+                    Route::StageEditor(id) => {
+                        page_container(ui, 1280., |ui| self.stage_view(ui, id))
+                    }
+                    Route::Homes => page_container(ui, 1320., |ui| self.homes_view(ui)),
+                    Route::HomeEditor(id) => {
+                        page_container(ui, 1280., |ui| self.home_editor(ui, id))
+                    }
+                    Route::Home => {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| page_container(ui, 1320., |ui| self.home(ui)));
+                    }
                 }
-            }
-            if self.busy
-                && matches!(
-                    self.nav.current(),
-                    Route::Stages | Route::Homes | Route::StageEditor(_) | Route::HomeEditor(_)
-                )
-            {
-                ui.disable();
-            }
-            match self.nav.current() {
-                Route::Library => self.library_view(ui),
-                Route::CardEditor(_) => self.card_view(ui),
-                Route::Stages => self.stages_view(ui),
-                Route::StageEditor(id) => self.stage_view(ui, id),
-                Route::Homes => self.homes_view(ui),
-                Route::HomeEditor(id) => self.home_editor(ui, id),
-                Route::Home => {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false; 2])
-                        .show(ui, |ui| self.home(ui));
-                }
-            }
-        });
+            });
         if let Route::HomeEditor(id) = self.nav.current() {
             if self.dialogs.is_empty() && self.homes.picker {
                 self.home_picker(ctx, id);
@@ -524,10 +593,13 @@ fn gallery_and_modals_render_headlessly() -> anyhow::Result<()> {
     assert!(app.covers[..3].iter().all(Option::is_some));
     for (mode, size) in [
         (ThemeMode::Light, egui::vec2(1240., 820.)),
+        (ThemeMode::Light, egui::vec2(1024., 680.)),
+        (ThemeMode::Dark, egui::vec2(1440., 900.)),
         (ThemeMode::Dark, egui::vec2(820., 570.)),
     ] {
         apply_theme(&ctx, mode);
         app.mode = mode;
+        app.nav.visit(Route::Home);
         for dialog in [
             None,
             Some(Dialog::Guide),
@@ -555,6 +627,70 @@ fn gallery_and_modals_render_headlessly() -> anyhow::Result<()> {
                     screen.contains_rect(area),
                     "modal overflow {area:?} at {size:?}"
                 );
+            }
+        }
+        app.dialogs.clear();
+        let sample = crate::views::card_editor::tests::sample();
+        let id = sample.card.id;
+        app.library.load(LibraryData {
+            cards: vec![CardSummary {
+                id,
+                name: sample.card.name.clone(),
+                ..Default::default()
+            }],
+            modified: [id].into(),
+        });
+        app.editor = CardEditor::new(&ctx, sample);
+        for route in [
+            Route::Library,
+            Route::CardEditor(id),
+            Route::Stages,
+            Route::Homes,
+            Route::Home,
+        ] {
+            app.nav.visit(route);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for frame in 0..4 {
+                let time = ctx.input(|i| i.time) + 0.15;
+                let output = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |ctx| app.render(ctx),
+                );
+                if frame == 3 {
+                    let mut header: Vec<_> = output
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| {
+                            if let egui::Shape::Text(text) = &shape.shape {
+                                let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                                if rect.center().y < 68. {
+                                    return Some((text.galley.text(), rect));
+                                }
+                            }
+                            None
+                        })
+                        .collect();
+                    header.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+                    assert!(header.len() >= 8, "{header:?}");
+                    assert!(
+                        header.iter().all(|(_, rect)| screen.contains_rect(*rect)
+                            && (rect.center().y - 34.).abs() <= 1.),
+                        "{route:?} at {size:?}: {header:?}"
+                    );
+                    assert!(
+                        header
+                            .windows(2)
+                            .all(|pair| pair[0].1.right() <= pair[1].1.left()),
+                        "{header:?}"
+                    );
+                }
+                assert!(!ctx
+                    .tessellate(output.shapes, output.pixels_per_point)
+                    .is_empty());
             }
         }
     }

@@ -15,7 +15,7 @@ fn card() -> CardSummary {
         ..Default::default()
     }
 }
-fn sample() -> OpenedCard {
+pub(crate) fn sample() -> OpenedCard {
     let mut data = OpenedCard {
         card: card(),
         original_name: "原始名称".into(),

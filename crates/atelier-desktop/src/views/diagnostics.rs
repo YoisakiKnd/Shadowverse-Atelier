@@ -33,7 +33,7 @@ impl AtelierApp {
                 .char_limit(8000)
                 .hint_text("发生了什么？可以填写操作步骤和出现问题的时间。"),
         );
-        ui.horizontal(|ui| {
+        toolbar_row(ui, CONTROL_H, |ui| {
             ui.label("最低日志级别");
             egui::ComboBox::from_id_salt("level")
                 .selected_text(self.level)
@@ -43,13 +43,12 @@ impl AtelierApp {
                     }
                 });
         });
-        ui.separator();
-        ui.horizontal(|ui| {
-            if pill_button(ui, "取消").clicked() {
-                self.dialogs.pop();
-            }
+        action_row_right(ui, |ui| {
             if primary_pill_button(ui, "保存诊断 ZIP").clicked() {
                 self.submit(WorkerCommand::Pick(Picker::Diagnostics));
+            }
+            if pill_button(ui, "取消").clicked() {
+                self.dialogs.pop();
             }
         });
     }

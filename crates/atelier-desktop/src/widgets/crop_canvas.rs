@@ -137,6 +137,12 @@ impl CropCanvas {
                     },
                 );
                 let r = super::fit(r, self.ratio);
+                col.painter().rect_stroke(
+                    r.expand(2.),
+                    8,
+                    col.visuals().window_stroke,
+                    egui::StrokeKind::Outside,
+                );
                 super::checker(col, r);
                 if i == 0 {
                     egui::Image::new(&textures.original).paint_at(col, r);
@@ -163,7 +169,7 @@ impl CropCanvas {
                 }
             }
         });
-        ui.horizontal(|ui| {
+        toolbar_row(ui, 36., |ui| {
             ui.add(
                 egui::Slider::new(&mut self.view.zoom, 0.2..=5.)
                     .text("缩放")
@@ -175,51 +181,61 @@ impl CropCanvas {
             }
         });
         let mut cmd = None;
-        ui.horizontal_wrapped(|ui| {
-            if pill_button(ui, "选择图片").clicked() {
-                cmd = Some(WorkerCommand::PickImage);
-            }
-            if slot.kind == SlotKind::Header && pill_button(ui, "使用当前卡面自动生成").clicked()
-            {
-                let face = editor
-                    .data
-                    .slots
-                    .iter()
-                    .find(|s| s.kind == SlotKind::Face && s.art == slot.art);
-                let replacement_png = face
-                    .and_then(|s| editor.draft.images.get(&s.asset))
-                    .map(|e| e.png.clone());
-                cmd = Some(WorkerCommand::GenerateHeader {
-                    card_id,
-                    face_art: slot.art.clone(),
-                    replacement_png,
-                });
-            }
-            if pill_button(ui, "恢复原图").clicked() {
-                cmd = Some(WorkerCommand::LoadSlotOriginal {
-                    card_id,
-                    slot_index,
-                });
-            }
-            if pill_button(ui, "取消").clicked() {
-                *close = true;
-            }
-            if primary_pill_button(ui, "确定").clicked() {
-                let source = if let Some((img, _)) = &self.image {
-                    CropSource::Pixels(img.clone())
-                } else if let Some(edit) = editor.draft.images.get(&slot.asset) {
-                    CropSource::Png(edit.png.clone())
-                } else {
-                    CropSource::Current
-                };
-                cmd = Some(WorkerCommand::RenderCrop {
-                    card_id,
-                    slot_index,
-                    source,
-                    view: self.view,
-                });
-            }
-        });
+        let mut confirm = false;
+        action_separator(ui);
+        split_row(
+            ui,
+            CONTROL_H,
+            |ui| {
+                if pill_button(ui, "选择图片").clicked() {
+                    cmd = Some(WorkerCommand::PickImage);
+                }
+                if slot.kind == SlotKind::Header
+                    && pill_button(ui, "使用当前卡面自动生成").clicked()
+                {
+                    let face = editor
+                        .data
+                        .slots
+                        .iter()
+                        .find(|s| s.kind == SlotKind::Face && s.art == slot.art);
+                    let replacement_png = face
+                        .and_then(|s| editor.draft.images.get(&s.asset))
+                        .map(|e| e.png.clone());
+                    cmd = Some(WorkerCommand::GenerateHeader {
+                        card_id,
+                        face_art: slot.art.clone(),
+                        replacement_png,
+                    });
+                }
+                if pill_button(ui, "恢复原图").clicked() {
+                    cmd = Some(WorkerCommand::LoadSlotOriginal {
+                        card_id,
+                        slot_index,
+                    });
+                }
+            },
+            |ui| {
+                confirm = primary_pill_button(ui, "确定").clicked();
+                if pill_button(ui, "取消").clicked() {
+                    *close = true;
+                }
+            },
+        );
+        if confirm {
+            let source = if let Some((img, _)) = &self.image {
+                CropSource::Pixels(img.clone())
+            } else if let Some(edit) = editor.draft.images.get(&slot.asset) {
+                CropSource::Png(edit.png.clone())
+            } else {
+                CropSource::Current
+            };
+            cmd = Some(WorkerCommand::RenderCrop {
+                card_id,
+                slot_index,
+                source,
+                view: self.view,
+            });
+        }
         cmd
     }
 }

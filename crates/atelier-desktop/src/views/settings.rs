@@ -1,43 +1,52 @@
 use crate::{
     app::{AtelierApp, Dialog},
+    motion::segmented_control,
     theme::*,
     worker::{Picker, WorkerCommand},
 };
 use atelier_core::{packs::PackAction, profiles::ServerMode};
-use eframe::egui::{self, TextEdit, Ui};
+use eframe::egui::{self, Ui};
+
+const LABEL_W: f32 = 80.;
 
 fn path_row(ui: &mut Ui, label: &str, path: &mut String) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.add(
-            TextEdit::singleline(path)
-                .hint_text("请选择目录")
-                .desired_width(ui.available_width() - 132.)
-                .margin(8.),
-        );
+    toolbar_row(ui, CONTROL_H, |ui| {
+        fixed_label(ui, LABEL_W, label);
+        let width = ui.available_width() - pill_width(ui, "选择目录") - ui.spacing().item_spacing.x;
+        styled_text_edit(ui, path, width, "请选择目录");
         pill_button(ui, "选择目录").clicked()
     })
-    .inner
 }
 
 impl AtelierApp {
+    pub fn server_switch(&mut self, ui: &mut Ui) {
+        let displayed = match &self.confirmation {
+            Some((_, WorkerCommand::SwitchServer(server))) => *server,
+            _ => self.state.server,
+        };
+        let mut selected = usize::from(displayed == ServerMode::Global);
+        let servers = [ServerMode::Cn, ServerMode::Global];
+        if segmented_control(ui, &mut selected, &servers.map(|s| s.label())).changed() {
+            let server = servers[selected];
+            self.confirm(
+                format!(
+                    "切换至{}并重新读取独立配置？未保存的路径将被丢弃。",
+                    server.label()
+                ),
+                WorkerCommand::SwitchServer(server),
+            );
+        }
+    }
     pub fn settings(&mut self, ui: &mut Ui) {
         ui.heading("设置");
-        ui.horizontal(|ui| {
-            ui.label("当前服务器");
-            for server in [ServerMode::Cn, ServerMode::Global] {
-                if server == self.state.server {
-                    primary_pill_button(ui, server.label());
-                } else if pill_button(ui, server.label()).clicked() {
-                    self.confirm(
-                        format!(
-                            "切换至{}并重新读取独立配置？未保存的路径将被丢弃。",
-                            server.label()
-                        ),
-                        WorkerCommand::SwitchServer(server),
-                    );
-                }
-            }
+        toolbar_row(ui, CONTROL_H, |ui| {
+            fixed_label(ui, LABEL_W, "当前服务器");
+            self.server_switch(ui);
+        });
+        toolbar_row(ui, CONTROL_H, |ui| {
+            fixed_label(ui, LABEL_W, "数据目录");
+            ui.add(egui::Label::new(&self.state.data_dir).truncate())
+                .on_hover_text(&self.state.data_dir);
         });
         if path_row(ui, "游戏路径", &mut self.game) {
             self.submit(WorkerCommand::Pick(Picker::Game));
@@ -55,7 +64,7 @@ impl AtelierApp {
             if !loaded {
                 ui.weak("请先保存并读取游戏，再管理当前服务器的更改。");
             }
-            ui.horizontal(|ui| {
+            toolbar_row(ui, CONTROL_H, |ui| {
                 ui.checkbox(&mut self.scope.cards, "卡牌");
                 ui.checkbox(&mut self.scope.stages, "背景");
                 ui.checkbox(&mut self.scope.homes, "主界面");
@@ -64,7 +73,7 @@ impl AtelierApp {
             ui.add_enabled_ui(
                 loaded && (scope.cards || scope.stages || scope.homes),
                 |ui| {
-                    ui.horizontal_wrapped(|ui| {
+                    toolbar_row(ui, CONTROL_H, |ui| {
                         if pill_button(ui, "导出所有更改").clicked() {
                             self.submit(WorkerCommand::Pick(Picker::Export));
                         }
@@ -100,7 +109,7 @@ impl AtelierApp {
                 );
             }
         });
-        ui.horizontal_wrapped(|ui| {
+        toolbar_row(ui, CONTROL_H, |ui| {
             if pill_button(ui, "使用指南").clicked() {
                 self.dialogs.push(Dialog::Guide);
             }
@@ -120,8 +129,7 @@ impl AtelierApp {
                 }
             });
         });
-        ui.separator();
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        action_row_right(ui, |ui| {
             if primary_pill_button(ui, "保存并读取游戏").clicked() {
                 let game = self.game.trim();
                 self.submit(WorkerCommand::SaveSettings {

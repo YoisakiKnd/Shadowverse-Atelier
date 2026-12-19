@@ -1,5 +1,10 @@
 use super::gallery::{apply_bar, grid, Tile};
-use crate::{app::AtelierApp, theme::*, worker::*};
+use crate::{
+    app::AtelierApp,
+    motion::{segmented_control, toggle_switch},
+    theme::*,
+    worker::*,
+};
 use atelier_core::stages::{StageRecipe, StageStatus};
 use eframe::egui::{self, vec2, Color32, Rect, RichText, Sense, Slider, TextureHandle, Ui, Vec2};
 
@@ -120,39 +125,58 @@ impl StageEditor {
         ui.weak("拖动画面调整位置，滚轮缩放。写入时按对局相机视角投影到天空盒的六个面。");
     }
     fn controls(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().slider_width = (ui.available_width() - 160.).clamp(90., 260.);
+        let label_width = 84.;
+        let value_width = 72.;
+        let gap = ui.spacing().item_spacing.x;
+        ui.spacing_mut().slider_width =
+            (ui.available_width() - label_width - value_width - 2. * gap).max(70.);
+        let grid = |id| {
+            egui::Grid::new(id)
+                .num_columns(2)
+                .min_row_height(CONTROL_H)
+                .spacing(vec2(gap, 6.))
+        };
         ui.strong("构图与白化");
         let r = &mut self.recipe;
-        for slider in [
-            Slider::new(&mut r.zoom, 1.0..=5.0).text("缩放").suffix("×"),
-            Slider::new(&mut r.x, 0.0..=1.0).text("水平构图"),
-            Slider::new(&mut r.y, 0.0..=1.0).text("垂直构图"),
-        ] {
-            self.dirty |= ui.add(slider.fixed_decimals(2)).changed();
-        }
-        self.dirty |= ui
-            .add(
-                Slider::new(&mut r.white, 0.0..=100.0)
-                    .integer()
-                    .suffix("%")
-                    .text("白化程度"),
-            )
-            .changed();
-        if pill_button(ui, "重置构图").clicked() {
-            self.reset();
-        }
-        let r = &mut self.recipe;
-        ui.separator();
-        self.dirty |= ui.checkbox(&mut r.compatibility, "兼容模式").changed();
-        if r.compatibility {
-            ui.horizontal(|ui| {
-                ui.label("分辨率");
-                for size in [1024, 2048] {
-                    self.dirty |= ui
-                        .radio_value(&mut r.compatibility_size, size, size.to_string())
-                        .changed();
+        grid("composition").show(ui, |ui| {
+            for (label, slider) in [
+                (
+                    "缩放",
+                    Slider::new(&mut r.zoom, 1.0..=5.0)
+                        .suffix("×")
+                        .fixed_decimals(2),
+                ),
+                (
+                    "水平构图",
+                    Slider::new(&mut r.x, 0.0..=1.0).fixed_decimals(2),
+                ),
+                (
+                    "垂直构图",
+                    Slider::new(&mut r.y, 0.0..=1.0).fixed_decimals(2),
+                ),
+                (
+                    "白化程度",
+                    Slider::new(&mut r.white, 0.0..=100.0).integer().suffix("%"),
+                ),
+            ] {
+                fixed_label(ui, label_width, label);
+                self.dirty |= ui.add(slider).changed();
+                ui.end_row();
+            }
+            fixed_label(ui, label_width, "兼容模式");
+            self.dirty |= toggle_switch(ui, &mut r.compatibility, "").changed();
+            ui.end_row();
+            if r.compatibility {
+                fixed_label(ui, label_width, "分辨率");
+                let mut selected = usize::from(r.compatibility_size == 2048);
+                if segmented_control(ui, &mut selected, &["1024", "2048"]).changed() {
+                    r.compatibility_size = [1024, 2048][selected];
+                    self.dirty = true;
                 }
-            });
+                ui.end_row();
+            }
+        });
+        if r.compatibility {
             ui.weak("RGBA32 非压缩纹理，建议先试 1024。写入后重启游戏。");
         } else {
             ui.weak("标准模式使用 BC1 高清纹理。若显示异常，可尝试兼容模式。");
@@ -162,27 +186,34 @@ impl StageEditor {
         if self.auto_fix {
             badge(ui, "此场地默认自动启用后处理修复");
         }
-        self.dirty |= ui
-            .add_enabled(
-                !self.auto_fix,
-                egui::Checkbox::new(&mut r.neutral_post, "中和后处理"),
-            )
-            .changed();
-        self.dirty |= ui
-            .add_enabled(
-                r.neutral_post,
-                Slider::new(&mut r.post_exposure, -2.0..=2.0)
-                    .fixed_decimals(2)
-                    .text("曝光补偿"),
-            )
-            .changed();
+        grid("post").show(ui, |ui| {
+            fixed_label(ui, label_width, "中和后处理");
+            self.dirty |= ui
+                .add_enabled_ui(!self.auto_fix, |ui| {
+                    toggle_switch(ui, &mut r.neutral_post, "")
+                })
+                .inner
+                .changed();
+            ui.end_row();
+            fixed_label(ui, label_width, "曝光补偿");
+            self.dirty |= ui
+                .add_enabled(
+                    r.neutral_post,
+                    Slider::new(&mut r.post_exposure, -2.0..=2.0).fixed_decimals(2),
+                )
+                .changed();
+            ui.end_row();
+        });
+        if pill_button(ui, "重置构图").clicked() {
+            self.reset();
+        }
     }
 }
 
 impl AtelierApp {
     pub fn stages_view(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("战斗背景").size(42.).strong());
+        toolbar_row(ui, 44., |ui| {
+            ui.label(RichText::new("战斗背景").size(34.).strong());
             badge(ui, &format!("{} 个场地", self.stages.entries.len()));
         });
         let tiles: Vec<_> = self

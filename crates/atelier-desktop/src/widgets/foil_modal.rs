@@ -21,10 +21,22 @@ impl FoilModal {
         ui.heading(format!("闪卡特效 · {}", s.label));
         ui.vertical_centered(|ui| {
             let h = (ui.ctx().content_rect().height() * 0.4).min(320.);
-            let (rect, _) = ui.allocate_exact_size(vec2(h * 848. / 1024., h), egui::Sense::hover());
-            egui::Image::new(editor.texture(self.index)).paint_at(ui, rect);
+            let width = h * 848. / 1024.;
+            let (frame, _) =
+                ui.allocate_exact_size(vec2(width + 20., h + 20.), egui::Sense::hover());
+            ui.painter().rect(
+                frame,
+                10,
+                ui.visuals().faint_bg_color,
+                ui.visuals().window_stroke,
+                egui::StrokeKind::Inside,
+            );
+            egui::Image::new(editor.texture(self.index))
+                .corner_radius(6)
+                .paint_at(ui, frame.shrink(10.));
             egui::ComboBox::from_id_salt("foil")
-                .width(300.)
+                .width((width + 20.).max(260.))
+                .truncate()
                 .selected_text(label(&self.choice))
                 .show_ui(ui, |ui| {
                     for action in [
@@ -50,14 +62,15 @@ impl FoilModal {
                     }
                 });
         });
-        ui.horizontal(|ui| {
+        action_row_right(ui, |ui| {
+            let confirm = primary_pill_button(ui, "确定").clicked();
             if pill_button(ui, "取消").clicked() {
                 *close = true;
             }
             if pill_button(ui, "恢复原版").clicked() {
                 self.choice = FoilAction::Original;
             }
-            if primary_pill_button(ui, "确定").clicked() {
+            if confirm {
                 editor
                     .draft
                     .foils

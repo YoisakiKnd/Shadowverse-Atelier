@@ -1,4 +1,5 @@
 use crate::{
+    motion::{zoom_uv, ModalTransition, TileMotion},
     theme::*,
     worker::{CardSummary, GalleryImage, LibraryData, Worker, WorkerCommand},
 };
@@ -56,13 +57,18 @@ impl Filters {
                 || c.catalog_ids.iter().any(|id| id.to_string().contains(q)))
     }
     fn sidebar(&mut self, ui: &mut Ui, options: &BTreeSet<String>) {
-        ui.horizontal(|ui| {
-            ui.heading("筛选");
-            ui.add_space(30.);
-            if pill_button(ui, "重置").clicked() {
-                *self = Self::default();
-            }
-        });
+        split_row(
+            ui,
+            36.,
+            |ui| {
+                ui.heading("筛选");
+            },
+            |ui| {
+                if pill_button(ui, "重置").clicked() {
+                    *self = Self::default();
+                }
+            },
+        );
         ui.spacing_mut().interact_size.y = 22.;
         ui.spacing_mut().item_spacing.y = 5.;
         fn section(ui: &mut Ui, name: &str) {
@@ -81,20 +87,26 @@ impl Filters {
             }
         }
         section(ui, "费用");
-        egui::Grid::new("cost")
-            .num_columns(3)
-            .spacing([16., 4.])
-            .show(ui, |ui| {
-                for (i, label) in ["0", "1", "2", "3", "4", "5", "6", "7", "8+"]
-                    .iter()
-                    .enumerate()
-                {
-                    check(ui, &mut self.cost, &(i as i64), label);
-                    if i % 3 == 2 {
-                        ui.end_row();
+        let gap = 5.;
+        let width = ((ui.available_width() - 4. * gap) / 5.).floor();
+        for (row, labels) in ["0", "1", "2", "3", "4", "5", "6", "7", "8+"]
+            .chunks(5)
+            .enumerate()
+        {
+            toolbar_row(ui, CONTROL_H, |ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.spacing_mut().button_padding.x = 2.;
+                for (i, &label) in labels.iter().enumerate() {
+                    let cost = (row * 5 + i) as i64;
+                    let button = egui::Button::new(label).selected(self.cost.contains(&cost));
+                    if ui.add_sized([width, CONTROL_H], button).clicked()
+                        && !self.cost.remove(&cost)
+                    {
+                        self.cost.insert(cost);
                     }
                 }
             });
+        }
         for (name, set, first, labels) in [
             ("分类", &mut self.kind, 1, &["随从", "法术", "护符"][..]),
             ("职业", &mut self.job, 0, &JOBS[..]),
@@ -146,8 +158,8 @@ impl GalleryCache {
         epoch: u64,
         card: &CardSummary,
         changed: bool,
+        w: f32,
     ) -> egui::Response {
-        let w = ui.available_width();
         let image_height = (w - 14.) / 5.;
         let (_, rect) = ui.allocate_space(vec2(w, image_height + 49.));
         let r = ui.interact(
@@ -159,19 +171,19 @@ impl GalleryCache {
             return r;
         }
         let p = ui.painter();
-        let style = ui.style().interact(&r);
-        p.rect(
-            rect,
-            12,
-            style.bg_fill,
-            style.bg_stroke,
-            egui::StrokeKind::Inside,
-        );
+        let tile = TileMotion::paint(ui, rect, &r, 12, false);
+        let rect = tile.rect;
         let banner = Rect::from_min_size(rect.min + vec2(7., 7.), vec2(w - 14., image_height));
         p.rect_filled(banner, 7, ui.visuals().extreme_bg_color);
         match self.touch(card.id) {
             Some(Some(tex)) => {
-                egui::Image::new(tex).corner_radius(6).paint_at(ui, banner);
+                egui::Image::new(tex)
+                    .uv(zoom_uv(
+                        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        tile.t,
+                    ))
+                    .corner_radius(6)
+                    .paint_at(ui, banner);
             }
             Some(None) => {
                 p.text(
@@ -196,19 +208,18 @@ impl GalleryCache {
                 }
             }
         }
-        let label = Rect::from_min_max(
-            banner.left_bottom() + vec2(4., 1.),
-            rect.max - vec2(if changed { 28. } else { 9. }, 2.),
-        );
-        ui.place(
-            label,
-            egui::Label::new(RichText::new(&card.name).strong())
-                .truncate()
-                .selectable(false)
-                .sense(Sense::hover()),
+        let footer = Rect::from_min_max(banner.left_bottom() - vec2(7., 0.), rect.max);
+        let mut clip = footer;
+        clip.max.x -= if changed { 28. } else { 12. };
+        ui.painter_at(clip).text(
+            footer.left_center() + vec2(12., 0.),
+            egui::Align2::LEFT_CENTER,
+            &card.name,
+            egui::FontId::proportional(15.),
+            ui.visuals().strong_text_color(),
         );
         if changed {
-            painter_dot(ui, rect.right_bottom() - vec2(16., 21.));
+            painter_dot(ui, footer.right_center() - vec2(14., 0.));
         }
         r.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
@@ -244,30 +255,37 @@ impl GalleryCache {
             return;
         };
         let screen = ctx.content_rect().shrink(10.);
-        let h = (screen.height() * 0.48).min(360.);
+        let count = images.len().max(1) as f32;
+        let max_w = (screen.width() - 28. - (count - 1.) * 10.) / count;
+        let h = (screen.height() * 0.48).min(360.).min(max_w * 512. / 424.);
         let size = vec2(h * 424. / 512., h);
-        let width = (size.x + 10.) * images.len().max(1) as f32 - 10.;
+        let width = (size.x + 10.) * count - 10.;
         let dx = if pointer.x + width + 55. < screen.right() {
             18.
         } else {
             -width - 46.
         };
-        let pos = pointer + vec2(dx, 16.);
+        let max = screen.max - vec2(width + 28., h + 106.);
+        let pos = (pointer + vec2(dx, 16.)).min(max).max(screen.min);
+        let alpha = ModalTransition::fade(ctx, egui::Id::new(("preview", card.id)), 0.16);
         egui::Area::new(egui::Id::new("card-hover"))
+            .fade_in(false)
             .order(egui::Order::Tooltip)
             .interactable(false)
             .fixed_pos(pos)
             .constrain_to(screen)
             .show(ctx, |ui| {
+                ui.multiply_opacity(alpha);
                 modal_frame(ctx).inner_margin(12).show(ui, |ui| {
                     ui.set_width(width);
                     ui.add(egui::Label::new(RichText::new(&card.name).strong()).truncate());
                     if images.is_empty() {
                         ui.weak("卡面尚未下载");
                     }
-                    ui.horizontal(|ui| {
+                    toolbar_row(ui, h + CONTROL_H, |ui| {
                         for (state, image) in images {
                             ui.vertical(|ui| {
+                                ui.set_width(size.x);
                                 ui.weak(if *state == 0 {
                                     "进化前"
                                 } else {
@@ -340,7 +358,7 @@ impl Library {
     pub fn show(&mut self, ui: &mut Ui, worker: &Worker) -> Option<i64> {
         let before = self.filters.clone();
         egui::SidePanel::left("filters")
-            .exact_width(220.)
+            .exact_width(244.)
             .resizable(false)
             .frame(egui::Frame::new().inner_margin(12))
             .show_inside(ui, |ui| {
@@ -353,19 +371,15 @@ impl Library {
         egui::Frame::new().inner_margin(12).show(ui, |ui| {
             let old = self.page;
             let mut matches = vec![];
-            ui.horizontal_wrapped(|ui| {
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(14, 4))
-                    .stroke(ui.visuals().window_stroke)
-                    .corner_radius(22)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.filters.query)
-                                .frame(false)
-                                .hint_text("搜索卡名或卡号")
-                                .desired_width((ui.available_width() - 430.).clamp(135., 340.)),
-                        );
-                    });
+            let pages = std::cell::Cell::new((0, 1));
+            let narrow = ui.available_width() < 590.;
+            let search = |ui: &mut Ui| {
+                let width = if narrow {
+                    ui.available_width().min(340.)
+                } else {
+                    (ui.available_width() * 0.4).min(340.)
+                };
+                styled_text_edit(ui, &mut self.filters.query, width, "搜索卡名或卡号");
                 if before != self.filters {
                     self.page = 0;
                 }
@@ -375,25 +389,35 @@ impl Library {
                     .iter()
                     .filter(|c| self.filters.accepts(c, &self.data.modified))
                     .collect();
-                let (page, total) = pagination(matches.len(), self.page);
-                self.page = page;
+                pages.set(pagination(matches.len(), self.page));
                 badge(ui, &format!("{} 张", matches.len()));
-                if ui
-                    .add_enabled_ui(page > 0, |ui| pill_button(ui, "上一页"))
-                    .inner
-                    .clicked()
-                {
-                    self.page -= 1;
-                }
-                ui.label(format!("第 {} / {total} 页", page + 1));
+            };
+            let mut delta = 0_isize;
+            let pager = |ui: &mut Ui| {
+                let (page, total) = pages.get();
                 if ui
                     .add_enabled_ui(page + 1 < total, |ui| pill_button(ui, "下一页"))
                     .inner
                     .clicked()
                 {
-                    self.page += 1;
+                    delta = 1;
                 }
-            });
+                ui.label(format!("第 {} / {total} 页", page + 1));
+                if ui
+                    .add_enabled_ui(page > 0, |ui| pill_button(ui, "上一页"))
+                    .inner
+                    .clicked()
+                {
+                    delta = -1;
+                }
+            };
+            if narrow {
+                toolbar_row(ui, 38., search);
+                split_row(ui, 38., |_| {}, pager);
+            } else {
+                split_row(ui, 38., search, pager);
+            }
+            self.page = pages.get().0.saturating_add_signed(delta);
             ui.add_space(6.);
             let mut scroll = egui::ScrollArea::vertical().id_salt("cards");
             if old != self.page || before != self.filters {
@@ -408,16 +432,20 @@ impl Library {
                     });
                 }
                 let cols = ((ui.available_width() / 215.) as usize).clamp(3, 5);
+                let gap = 14.;
+                ui.spacing_mut().item_spacing = vec2(gap, gap);
+                let w = ((ui.available_width() + gap) / cols as f32 - gap).floor();
                 let start = self.page * PAGE;
                 for row in matches[start..(start + PAGE).min(matches.len())].chunks(cols) {
-                    ui.columns(cols, |columns| {
-                        for (c, col) in row.iter().zip(columns) {
+                    toolbar_row(ui, (w - 14.) / 5. + 49., |ui| {
+                        for c in row {
                             let response = self.cache.tile(
-                                col,
+                                ui,
                                 worker,
                                 self.epoch,
                                 c,
                                 modified(c, &self.data.modified),
+                                w,
                             );
                             if response.hovered() {
                                 hovered = Some(*c);

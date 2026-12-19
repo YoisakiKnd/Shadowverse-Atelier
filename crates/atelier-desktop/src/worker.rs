@@ -199,6 +199,7 @@ pub enum WorkerCommand {
 #[derive(Default)]
 pub struct Snapshot {
     pub server: ServerMode,
+    pub data_dir: String,
     pub game: String,
     pub backup: String,
     pub connected: bool,
@@ -208,6 +209,7 @@ pub struct Snapshot {
 impl Snapshot {
     fn read(core: &AtelierContext) -> Self {
         Self {
+            data_dir: core.base_data.display().to_string(),
             server: core.server,
             game: core
                 .settings

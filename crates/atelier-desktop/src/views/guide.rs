@@ -34,15 +34,22 @@ impl AtelierApp {
                     ui.label(include_str!("../../OFL-NotoSansCJK.txt"));
                 });
             });
-        ui.separator();
-        ui.horizontal(|ui| {
-            let mut hidden = self.hidden;
-            if ui.checkbox(&mut hidden, "不再自动显示").changed() {
-                self.submit(WorkerCommand::SetGuideHidden(hidden));
-            }
-            if primary_pill_button(ui, "知道了").clicked() {
-                self.dialogs.pop();
-            }
-        });
+        action_separator(ui);
+        let mut hidden = self.hidden;
+        split_row(
+            ui,
+            CONTROL_H,
+            |ui| {
+                crate::motion::toggle_switch(ui, &mut hidden, "不再自动显示");
+            },
+            |ui| {
+                if primary_pill_button(ui, "知道了").clicked() {
+                    self.dialogs.pop();
+                }
+            },
+        );
+        if hidden != self.hidden {
+            self.submit(WorkerCommand::SetGuideHidden(hidden));
+        }
     }
 }
