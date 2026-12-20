@@ -3,6 +3,7 @@ use crate::{Error, Result};
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Read},
@@ -53,16 +54,43 @@ pub fn find_persistent(path: &Path) -> Result<PathBuf> {
     Err(Error::Persistent)
 }
 
-fn readonly(path: &Path) -> Result<Connection> {
-    let absolute = std::path::absolute(path)?;
-    let name = absolute.to_str().ok_or(Error::Index("路径不是 UTF-8"))?;
-    #[cfg(windows)]
-    let name = name.trim_start_matches(r"\\?\").replace('\\', "/");
-    let name = name
+fn sqlite_windows_path(name: &str) -> Cow<'_, str> {
+    if let Some(tail) = name.strip_prefix(r"\\?\UNC\") {
+        Cow::Owned(format!(r"\\{tail}"))
+    } else {
+        Cow::Borrowed(name.strip_prefix(r"\\?\").unwrap_or(name))
+    }
+}
+
+// 调用方先转绝对路径，避免在此依赖运行平台的路径语法和工作目录。
+fn sqlite_readonly_uri(path: &Path) -> Result<String> {
+    let name = sqlite_windows_path(path.to_str().ok_or(Error::Index("路径不是 UTF-8"))?);
+    let uri = if name.starts_with(r"\\") {
+        format!("file:{}", name.replace('\\', "/"))
+    } else if name.starts_with('/') {
+        format!("file://{name}")
+    } else if matches!(name.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+    {
+        format!("file:///{}", name.replace('\\', "/"))
+    } else {
+        return Err(Error::Index("需要绝对路径"));
+    };
+    let escaped = uri
         .replace('%', "%25")
         .replace('?', "%3F")
         .replace('#', "%23");
-    let uri = format!("file:{name}?mode=ro&immutable=1");
+    Ok(format!("{escaped}?mode=ro&immutable=1"))
+}
+
+fn readonly(path: &Path) -> Result<Connection> {
+    let uri = sqlite_readonly_uri(&std::path::absolute(path)?)?;
+    // bundled SQLite 未开启 SQLITE_ALLOW_URI_AUTHORITY。把 UNC 的 //server
+    // 放进空 authority 后的路径，避免报 invalid uri authority。
+    let uri = if uri.starts_with("file:///") {
+        uri
+    } else {
+        uri.replacen("file://", "file:////", 1)
+    };
     Ok(Connection::open_with_flags(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
@@ -207,6 +235,35 @@ pub fn open_index(persistent: &Path, cache: &Path) -> Result<ClientIndex> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn readonly_uris_are_platform_independent() {
+        for (path, uri) in [
+            ("/abs/path", "file:///abs/path"),
+            (r"C:\foo\meta", "file:///C:/foo/meta"),
+            (r"\\?\C:\foo\meta", "file:///C:/foo/meta"),
+            (r"\\server\share\meta", "file://server/share/meta"),
+            (r"\\?\UNC\server\share\meta", "file://server/share/meta"),
+            ("/游戏/%?#/meta", "file:///游戏/%25%3F%23/meta"),
+            (r"\\?\C:\%23#\meta", "file:///C:/%2523%23/meta"),
+        ] {
+            assert_eq!(
+                sqlite_readonly_uri(Path::new(path)).unwrap(),
+                format!("{uri}?mode=ro&immutable=1")
+            );
+        }
+    }
+    #[test]
+    fn native_sqlite_paths_preserve_windows_roots() {
+        assert_eq!(sqlite_windows_path(r"\\?\C:\foo\meta"), r"C:\foo\meta");
+        assert_eq!(
+            sqlite_windows_path(r"\\?\UNC\server\share\meta"),
+            r"\\server\share\meta"
+        );
+        assert_eq!(
+            sqlite_windows_path(r"\\server\share\meta"),
+            r"\\server\share\meta"
+        );
+    }
     fn create(path: &Path) {
         Connection::open(path)
             .unwrap()

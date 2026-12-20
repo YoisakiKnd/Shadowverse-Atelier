@@ -30,7 +30,8 @@ impl MetaDecryptor for PlatformDecryptor {
                 "国际服缺少 libnative.dll，请验证游戏文件完整性",
             ));
         }
-        let path = CString::new(copy.to_str().ok_or(Error::Index("缓存路径不是 UTF-8"))?)
+        let name = copy.to_str().ok_or(Error::Index("缓存路径不是 UTF-8"))?;
+        let path = CString::new(super::sqlite_windows_path(name).as_bytes())
             .map_err(|_| Error::Index("无效缓存路径"))?;
         // SAFETY: 仅从指定游戏安装目录加载客户端 C ABI。先解析全部符号，
         // 再打开临时副本。库和参数活到 close 之后，失败的 open 也可能返回句柄。

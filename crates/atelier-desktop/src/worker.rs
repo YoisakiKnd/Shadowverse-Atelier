@@ -130,7 +130,8 @@ pub enum WorkerCommand {
     RestoreStage(u32),
     CrossServerImportStage(u32),
     LoadHomes,
-    LoadHomeCover {
+    LoadHomeCover(u32),
+    LoadHomePreview {
         id: u32,
         original: bool,
     },
@@ -329,7 +330,8 @@ impl Worker {
             WorkerCommand::LoadCardHover { .. } => &self.hover,
             WorkerCommand::LoadCardThumb { .. }
             | WorkerCommand::LoadStageCover(_)
-            | WorkerCommand::LoadHomeCover { .. } => &self.thumbs,
+            | WorkerCommand::LoadHomeCover(_)
+            | WorkerCommand::LoadHomePreview { .. } => &self.thumbs,
             _ => return false,
         };
         queue.try_send((epoch, command)).is_ok()
@@ -360,8 +362,12 @@ impl Worker {
                                         WorkerCommand::LoadStageCover(id) => {
                                             CoverKey::Stage(id).decode(&s.core, epoch)
                                         }
-                                        WorkerCommand::LoadHomeCover { id, original } => {
-                                            CoverKey::Home(id, original).decode(&s.core, epoch)
+                                        WorkerCommand::LoadHomeCover(id) => {
+                                            CoverKey::HomeCover(id).decode(&s.core, epoch)
+                                        }
+                                        WorkerCommand::LoadHomePreview { id, original } => {
+                                            CoverKey::HomePreview { id, original }
+                                                .decode(&s.core, epoch)
                                         }
                                         _ => WorkerEvent::Image(
                                             epoch,

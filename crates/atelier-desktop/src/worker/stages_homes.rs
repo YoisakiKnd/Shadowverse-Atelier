@@ -9,14 +9,23 @@ use atelier_tex::{read_png, write_png, RgbaImage};
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
 pub enum CoverKey {
     Stage(u32),
-    Home(u32, bool),
+    HomeCover(u32),
+    HomePreview { id: u32, original: bool },
 }
 impl CoverKey {
+    pub fn command(self) -> WorkerCommand {
+        match self {
+            Self::Stage(id) => WorkerCommand::LoadStageCover(id),
+            Self::HomeCover(id) => WorkerCommand::LoadHomeCover(id),
+            Self::HomePreview { id, original } => WorkerCommand::LoadHomePreview { id, original },
+        }
+    }
+
     pub(super) fn decode(self, core: &AtelierContext, epoch: u64) -> WorkerEvent {
         let png = match self {
             Self::Stage(id) => stages::stage_cover_png(core, id),
-            Self::Home(id, true) => home::home_cover_png(core, id),
-            Self::Home(id, false) => home::home_preview_png(core, id, false),
+            Self::HomeCover(id) => home::home_cover_png(core, id),
+            Self::HomePreview { id, original } => home::home_preview_png(core, id, original),
         };
         let image = png
             .ok()

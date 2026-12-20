@@ -15,24 +15,23 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn home_cover_png(ctx: &AtelierContext, id: u32) -> Result<Vec<u8>> {
+    let cover = format!("UI/Home/utx_pict_Illustration_{id}");
+    if ctx.assets.get(&cover).is_some_and(|a| a.path.is_file()) {
+        return Ok(atelier_tex::write_png(&original_rgba(ctx, &cover)?)?);
+    }
     home_preview_png(ctx, id, true)
 }
 
-/// Catalog thumbnails are separate assets and never change on replacement.
+/// Use the full illustration or prefab, never the cropped catalog thumbnail.
 /// For an installed replacement read the actual prefab, including portable previews.
 pub fn home_preview_png(ctx: &AtelierContext, id: u32, original: bool) -> Result<Vec<u8>> {
     let name = resource(id);
     let installed =
         !original && crate::texture_io::original_path(ctx, &name)? != ctx.assets[&name].path;
     if !installed {
-        for prefix in [
-            "UI/Home/utx_pict_Illustration_",
-            "UI/ArtCollection/Textures/BG/bg_artcollection_home_illustration_",
-        ] {
-            let n = format!("{prefix}{id}");
-            if ctx.assets.get(&n).is_some_and(|a| a.path.is_file()) {
-                return Ok(atelier_tex::write_png(&original_rgba(ctx, &n)?)?);
-            }
+        let full = format!("UI/ArtCollection/Textures/BG/bg_artcollection_home_illustration_{id}");
+        if ctx.assets.get(&full).is_some_and(|a| a.path.is_file()) {
+            return Ok(atelier_tex::write_png(&original_rgba(ctx, &full)?)?);
         }
     }
     let mut env = if installed {

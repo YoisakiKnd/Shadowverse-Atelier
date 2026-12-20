@@ -26,6 +26,15 @@ impl Row<'_> {
             .map(str::to_owned)
             .ok_or_else(|| self.error(col))
     }
+    fn opt_text(&self, col: usize) -> Result<String> {
+        match self.get(col)? {
+            Value::Nil => Ok(String::new()),
+            value => value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| self.error(col)),
+        }
+    }
     fn ids(&self, col: usize) -> Result<Vec<i64>> {
         self.get(col)?
             .as_array()
@@ -113,7 +122,7 @@ table!(CardResourceMaster, r,
     id: i64 = r.int(Self::ID)?,
     art: Value = r.get(Self::ART)?.clone(),
     base_uv: Value = r.get(Self::BASE_UV)?.clone(),
-    voice: String = r.text(Self::VOICE)?,
+    voice: String = r.opt_text(Self::VOICE)?,
 );
 impl CardResourceMaster {
     pub const ID: usize = 0;
@@ -145,7 +154,7 @@ impl CardResourceMaster {
 table!(CardText, r,
     id: i64 = r.int(Self::ID)?,
     name: String = r.text(Self::NAME)?,
-    description: String = r.text(Self::DESCRIPTION)?,
+    description: String = r.opt_text(Self::DESCRIPTION)?,
 );
 impl CardText {
     pub const ID: usize = 0;
@@ -155,7 +164,7 @@ impl CardText {
 
 table!(MasterTextLabel, r,
     key: String = r.text(Self::KEY)?,
-    text: String = r.text(Self::TEXT)?,
+    text: String = r.opt_text(Self::TEXT)?,
 );
 impl MasterTextLabel {
     pub const KEY: usize = 0;
@@ -182,4 +191,44 @@ impl CardStyleResource {
     pub const STYLE: usize = 0;
     pub const CARD: usize = 1;
     pub const RESOURCE: usize = 2;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_cell(table: &str, column: usize, value: Value) -> Vec<u8> {
+        let master = MasterMemory::parse(crate::MASTER).unwrap();
+        let mut rows = master.table(table).unwrap();
+        let Value::Array(cells) = &mut rows[0] else {
+            panic!()
+        };
+        cells[column] = value;
+        let mut raw = Vec::new();
+        rmpv::encode::write_value(&mut raw, &Value::Array(rows)).unwrap();
+        master.replace_table_block(table, &raw).unwrap()
+    }
+
+    #[test]
+    fn optional_text_accepts_nil_or_string_only() {
+        macro_rules! check {
+            ($ty:ident, $col:ident, $field:ident) => {{
+                let table = $ty::TABLE;
+                let column = $ty::$col;
+                for (value, expected) in [(Value::Nil, ""), (Value::from("文本"), "文本")] {
+                    let bytes = with_cell(table, column, value);
+                    let rows = $ty::read(&MasterMemory::parse(&bytes).unwrap()).unwrap();
+                    assert_eq!(rows[0].$field, expected);
+                }
+                let bytes = with_cell(table, column, 42.into());
+                assert!(matches!(
+                    $ty::read(&MasterMemory::parse(&bytes).unwrap()),
+                    Err(Error::Column { table: t, column: c }) if (t, c) == (table, column)
+                ));
+            }};
+        }
+        check!(CardResourceMaster, VOICE, voice);
+        check!(CardText, DESCRIPTION, description);
+        check!(MasterTextLabel, TEXT, text);
+    }
 }

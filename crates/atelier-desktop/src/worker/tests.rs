@@ -420,6 +420,48 @@ fn worker_round_trips_stages_and_homes() -> Result<()> {
         fs::write(&path, bytes)?;
         paths.insert(name, path);
     }
+    // Reuse the fixture's inline RGBA32 texture to make two distinct catalog assets.
+    for (i, (name, width, height)) in [
+        ("UI/Home/utx_pict_Illustration_1005", 440, 268),
+        (
+            "UI/ArtCollection/Textures/BG/bg_artcollection_home_illustration_1005",
+            640,
+            360,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        use atelier_unity::{BundleArchive, BundleCompression, SerializedFile};
+        let mut raw = vec![];
+        archive
+            .by_name("UI/BattleStage/utx_pict_stage_101")?
+            .read_to_end(&mut raw)?;
+        let mut bundle = BundleArchive::parse(&raw)?;
+        let cab = &mut bundle.files[0];
+        let mut file = SerializedFile::parse(&cab.data)?;
+        let mut texture = file.read_tree(7)?;
+        texture
+            .get_mut("m_Name")?
+            .set_str(name.rsplit('/').next().unwrap())?;
+        texture.get_mut("m_Width")?.set_i64(width)?;
+        texture.get_mut("m_Height")?.set_i64(height)?;
+        texture
+            .get_mut("image data")?
+            .set_bytes(vec![255; (width * height * 4) as usize])?;
+        file.save_tree(7, &texture)?;
+        cab.data = file.encode()?;
+        let hash = format!("ABhome{i}");
+        db.execute(
+            "INSERT INTO a VALUES (?1,?2,?3,7)",
+            rusqlite::params![archive.len() + i + 1, name, hash],
+        )?;
+        let bytes = bundle.encode(BundleCompression::Lz4)?;
+        fs::write(
+            persistent.join("dat/AB").join(hash),
+            decrypt_bytes(&bytes, &key, 7)?,
+        )?;
+    }
     for (parent, child) in [
         ("Prefabs/UI/HomeIllustration/hi_900005", "Home/Link"),
         ("Home/Link", "Home/Textures"),
@@ -508,12 +550,33 @@ fn worker_round_trips_stages_and_homes() -> Result<()> {
     assert!(report.contains("语音 1 条") && report.contains("台词已更新"));
     assert!(read_files()?.iter().zip(&before).all(|(a, b)| a != b));
     assert!(homes(&mut client)?[0].modified);
-    for (id, original) in [(1005, false), (900005, true)] {
-        assert!(client.worker.try_image(2, LoadHomeCover { id, original }));
-        assert!(matches!(
-            client.worker.events.recv_timeout(Duration::from_secs(5))?,
-            WorkerEvent::Cover(2, CoverKey::Home(..), Some(_))
-        ));
+    let id = 1005;
+    for (expected_key, size) in [
+        (CoverKey::HomeCover(id), [440, 268]),
+        (CoverKey::HomePreview { id, original: true }, [640, 360]),
+        (
+            CoverKey::HomePreview {
+                id,
+                original: false,
+            },
+            [128, 128],
+        ),
+        (
+            CoverKey::HomePreview {
+                id: 900005,
+                original: true,
+            },
+            [128, 128],
+        ),
+    ] {
+        assert!(client.worker.try_image(2, expected_key.command()));
+        let WorkerEvent::Cover(2, key, Some(image)) =
+            client.worker.events.recv_timeout(Duration::from_secs(5))?
+        else {
+            panic!("missing {expected_key:?}")
+        };
+        assert_eq!(key, expected_key);
+        assert_eq!(image.size, size);
     }
     client.run(RestoreHome(1005))?;
     assert!(!homes(&mut client)?[0].modified);

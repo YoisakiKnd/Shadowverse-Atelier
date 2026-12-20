@@ -44,7 +44,7 @@ impl Homes {
             .iter()
             .filter(|e| filter.accepts(e, target))
             .map(|e| Tile {
-                key: CoverKey::Home(e.id, true),
+                key: CoverKey::HomeCover(e.id),
                 name: format!(
                     "{} · {}{}{}",
                     e.name,
@@ -74,7 +74,7 @@ fn donor_button(
         egui::StrokeKind::Inside,
     );
     let thumb = egui::Rect::from_min_size(rect.min + vec2(6., 5.), vec2(79., 48.));
-    cache.paint(ui, worker, CoverKey::Home(src.id, true), thumb, 0.);
+    cache.paint(ui, worker, CoverKey::HomeCover(src.id), thumb, 0.);
     ui.painter().with_clip_rect(rect.shrink(6.)).text(
         rect.left_center() + vec2(98., 0.),
         egui::Align2::LEFT_CENTER,
@@ -204,8 +204,14 @@ impl AtelierApp {
                         ui.strong("替换预览");
                     });
                     let keys = [
-                        Some(CoverKey::Home(target, self.homes.original || !modified)),
-                        donor.map(|d| CoverKey::Home(d.id, true)),
+                        Some(CoverKey::HomePreview {
+                            id: target,
+                            original: self.homes.original || !modified,
+                        }),
+                        donor.map(|d| CoverKey::HomePreview {
+                            id: d.id,
+                            original: true,
+                        }),
                     ];
                     for (col, key) in cols.iter_mut().zip(keys) {
                         let w = col.available_width();

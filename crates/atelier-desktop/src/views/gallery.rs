@@ -42,12 +42,16 @@ impl CoverCache {
             let item = self.entries.remove(index).unwrap();
             if let Some(tex) = &item.1 {
                 let size = tex.size_vec2();
-                let scale = (r.width() / size.x).max(r.height() / size.y);
-                let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), r.size() / (size * scale));
-                egui::Image::new(tex)
-                    .uv(zoom_uv(uv, hover))
-                    .corner_radius(9)
-                    .paint_at(ui, r);
+                let image = egui::Image::new(tex).corner_radius(9);
+                if matches!(key, CoverKey::HomePreview { .. }) {
+                    let scale = (r.width() / size.x).min(r.height() / size.y);
+                    image.paint_at(ui, Rect::from_center_size(r.center(), size * scale));
+                } else {
+                    let scale = (r.width() / size.x).max(r.height() / size.y);
+                    let uv =
+                        Rect::from_center_size(egui::pos2(0.5, 0.5), r.size() / (size * scale));
+                    image.uv(zoom_uv(uv, hover)).paint_at(ui, r);
+                }
             } else {
                 ui.painter().text(
                     r.center(),
@@ -58,14 +62,8 @@ impl CoverCache {
                 );
             }
             self.entries.push_front(item);
-        } else if !self.pending.contains(&key) {
-            let cmd = match key {
-                CoverKey::Stage(id) => WorkerCommand::LoadStageCover(id),
-                CoverKey::Home(id, original) => WorkerCommand::LoadHomeCover { id, original },
-            };
-            if worker.try_image(self.epoch, cmd) {
-                self.pending.insert(key);
-            }
+        } else if !self.pending.contains(&key) && worker.try_image(self.epoch, key.command()) {
+            self.pending.insert(key);
         }
     }
 }
@@ -80,12 +78,40 @@ fn cover_cache_rejects_stale_results_and_bounds_entries() {
     cache.receive(&ctx, 0, key, None);
     assert!(cache.entries.is_empty() && cache.pending.contains(&key));
     for id in 1..=60 {
-        let key = CoverKey::Home(id, true);
+        let key = CoverKey::HomeCover(id);
         cache.pending.insert(key);
         cache.receive(&ctx, 1, key, None);
     }
     assert_eq!(cache.entries.len(), 48);
-    assert_eq!(cache.entries.front().unwrap().0, CoverKey::Home(60, true));
+    assert_eq!(cache.entries.front().unwrap().0, CoverKey::HomeCover(60));
+}
+
+#[test]
+fn home_cache_keeps_cover_original_and_current_separate() {
+    let ctx = egui::Context::default();
+    let mut cache = CoverCache::default();
+    let keys = [
+        CoverKey::HomeCover(7),
+        CoverKey::HomePreview {
+            id: 7,
+            original: true,
+        },
+        CoverKey::HomePreview {
+            id: 7,
+            original: false,
+        },
+    ];
+    cache.pending.extend(keys);
+    for (i, key) in keys.into_iter().enumerate().rev() {
+        let image = egui::ColorImage::filled([i + 1, 1], Color32::WHITE);
+        cache.receive(&ctx, 0, key, Some(image));
+    }
+    assert!(cache.pending.is_empty());
+    assert_eq!(cache.entries.len(), keys.len());
+    for (i, (key, tex)) in cache.entries.iter().enumerate() {
+        assert_eq!(*key, keys[i]);
+        assert_eq!(tex.as_ref().unwrap().size(), [i + 1, 1]);
+    }
 }
 
 pub struct Tile {
@@ -104,7 +130,7 @@ pub fn grid(
     salt: &'static str,
 ) -> Option<u32> {
     let mut clicked = None;
-    let home = matches!(tiles.first()?.key, CoverKey::Home(..));
+    let home = matches!(tiles.first()?.key, CoverKey::HomeCover(_));
     let width = ui.available_width() - 16.;
     let columns = ((width / 221.) as usize).clamp(1, 4);
     let gap = 16.;
@@ -120,7 +146,9 @@ pub fn grid(
                 toolbar_row(ui, row, |ui| {
                     for tile in tiles.iter().skip(i * columns).take(columns) {
                         let id = match tile.key {
-                            CoverKey::Stage(id) | CoverKey::Home(id, _) => id,
+                            CoverKey::Stage(id)
+                            | CoverKey::HomeCover(id)
+                            | CoverKey::HomePreview { id, .. } => id,
                         };
                         let (r, response) = ui.allocate_exact_size(
                             vec2(w, row),
