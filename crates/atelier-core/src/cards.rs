@@ -9,6 +9,7 @@ use crate::{
     AtelierContext, Result,
 };
 use anyhow::{ensure, Context};
+pub(crate) use apply::stage_card_edits;
 pub use apply::{
     apply_card_edits, rename_card_and_commit, CardApplyReport, CardApplyRequest, CropEdit,
     ImageEdit, Rename,

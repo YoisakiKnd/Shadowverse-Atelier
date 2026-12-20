@@ -205,6 +205,8 @@ fn card_workflow_tracks_and_restores_edits() -> Result<()> {
     let mut changed = before;
     changed[2] += 0.125;
     let apply = |before, after| ApplyCardEdits {
+        gains: Default::default(),
+        cross: false,
         card_id: CARD,
         request: Box::new(CardApplyRequest {
             field: Some(atelier_core::cards::CropEdit {
@@ -237,6 +239,61 @@ fn card_workflow_tracks_and_restores_edits() -> Result<()> {
         panic!()
     };
     assert!(!data.modified.contains(&CARD));
+    Ok(())
+}
+
+#[test]
+fn cross_import_stages_pending_fields_without_committing_source() -> Result<()> {
+    use atelier_master::battle_field::{fields, Target};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let master = game(&root)?;
+    let dest = game(&root.join("other"))?;
+    fs::write(root.join("other/game/ShadowverseWB.exe"), [])?;
+    let data = root.join("data");
+    fs::create_dir_all(data.join("profiles/global"))?;
+    fs::write(
+        data.join("profiles/global/settings.json"),
+        serde_json::to_vec(&serde_json::json!({"gamePath":root.join("other/game")}))?,
+    )?;
+    let mut client = Client::start(&data)?;
+    client.run(Bootstrap)?;
+    client.run(SaveSettings {
+        game_path: Some(root.join("game")),
+        backup_path: root.join("backup"),
+    })?;
+    let before = fields(MASTER, Target::Card(CARD))?;
+    let mut after = before;
+    after[2] += 0.125;
+    let mut request = CardApplyRequest {
+        field: Some(atelier_core::cards::CropEdit {
+            before,
+            after,
+            states: Some(vec![0]),
+            compatible: None,
+        }),
+        ..Default::default()
+    };
+    let command = |request| ApplyCardEdits {
+        card_id: CARD,
+        request: Box::new(request),
+        gains: Default::default(),
+        cross: true,
+    };
+    request.foils.insert(
+        "100".into(),
+        atelier_core::foil::FoilAction::DonorArt("102".into()),
+    );
+    let Output::Card(result) = client.run(command(request.clone()))? else {
+        panic!()
+    };
+    assert!(matches!(*result,CardOutput::MissingFoils{cross:true,arts} if arts==["100"]));
+    assert_eq!(fs::read(&dest)?, MASTER);
+    request.foils.clear();
+    client.run(command(request))?;
+    assert_eq!(fields(&fs::read(dest)?, Target::Card(CARD))?, after);
+    assert_eq!(fs::read(master)?, MASTER);
+    assert!(!root.join("backup/10734120/ABmaster").exists());
     Ok(())
 }
 
@@ -313,6 +370,8 @@ fn worker_replaces_and_restores_a_single_voice() -> Result<()> {
         assert_eq!(n, index);
         assert_eq!(wem, expected);
         client.run(ApplyCardEdits {
+            gains: Default::default(),
+            cross: false,
             card_id: CARD,
             request: Box::new(CardApplyRequest {
                 voices: [(key, wem)].into(),

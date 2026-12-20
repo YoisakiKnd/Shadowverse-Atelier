@@ -1,3 +1,4 @@
+mod edits;
 use super::*;
 use atelier_audio::pck;
 use atelier_core::{
@@ -11,6 +12,7 @@ use atelier_master::{
     rename,
 };
 use atelier_tex::{header::trim_png, read_png, write_png};
+pub use edits::*;
 use image::{imageops, RgbaImage};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -149,6 +151,7 @@ pub struct OpenedCard {
     pub faces: Vec<VariantFace>,
     pub slots: Vec<SlotDescriptor>,
     pub images: BTreeMap<usize, SlotImages>,
+    pub frames: BTreeMap<usize, (DecodedImage, DecodedImage)>,
     pub fields: BTreeMap<u32, Result<(Coordinates, Coordinates), String>>,
 }
 pub fn open(core: &AtelierContext, id: i64) -> Result<OpenedCard> {
@@ -159,7 +162,7 @@ pub fn open(core: &AtelierContext, id: i64) -> Result<OpenedCard> {
     for (i, s) in slots.iter().enumerate().filter(|(_, s)| s.size.is_some()) {
         let current = preview(&current_rgba(core, &s.asset)?);
         let original = preview(&original_rgba(core, &s.asset)?);
-        let mask = (s.kind == SlotKind::Header).then(|| {
+        let mask = matches!(s.kind, SlotKind::Header | SlotKind::Crest).then(|| {
             let mut mask = original.clone();
             for p in &mut mask.pixels {
                 *p = egui::Color32::from_black_alpha(255 - p.a());
@@ -178,7 +181,18 @@ pub fn open(core: &AtelierContext, id: i64) -> Result<OpenedCard> {
     let original = fs::read(original_path(core, MASTER)?)?;
     let original_name = rename::card_name(&original, id).unwrap_or_else(|_| c.name.clone());
     let mut fields = BTreeMap::new();
+    let mut frames = BTreeMap::new();
     if c.typ == 1 {
+        for state in 0..3 {
+            if let Ok((frame, mask)) = cards::load_field_frame(core, c.rar, state) {
+                // Cover the complement of the flood mask with the panel background.
+                let mut outside = pixels(&mask);
+                for p in &mut outside.pixels {
+                    *p = egui::Color32::from_white_alpha(255 - p.a());
+                }
+                frames.insert(state, (pixels(&frame), outside));
+            }
+        }
         let current = fs::read(core.master_path()?)?;
         for face in faces.iter().filter(|f| f.state == 0) {
             let group = face.variant;
@@ -202,6 +216,7 @@ pub fn open(core: &AtelierContext, id: i64) -> Result<OpenedCard> {
         faces,
         slots,
         images,
+        frames,
         fields,
     })
 }
@@ -224,20 +239,12 @@ pub fn voice(core: &AtelierContext, id: i64, index: usize, original: bool) -> Re
         .context("语音不存在")
 }
 pub fn plan(core: &AtelierContext, id: i64, group: u32) -> Result<Vec<(usize, Vec<u8>)>> {
-    let plan = cards::variant_voice_plan(core, lookup(core, id)?, group)?;
-    anyhow::ensure!(!plan.slots.is_empty(), "这组异画没有对应的语音");
-    let name = format!("sound/Windows/d/Japanese(JP)/{}.pck", plan.variant);
-    let media = pck::clip_media(&fs::read(
-        &core.assets.get(&name).context("缺少异画语音包")?.path,
-    )?);
-    plan.slots
-        .into_iter()
-        .map(|m| {
-            let wem = media.get(&m.media).context("异画语音读取失败")?;
-            pck::validate_wem(wem)?;
-            Ok((m.slot, wem.clone()))
-        })
-        .collect()
+    Ok(
+        cards::load_variant_voice_plan(core, lookup(core, id)?, group)?
+            .audio
+            .into_iter()
+            .collect(),
+    )
 }
 
 pub enum CardOutput {
@@ -251,9 +258,13 @@ pub enum CardOutput {
         aligned: bool,
     },
     Cropped {
-        index: usize,
-        png: Vec<u8>,
-        image: DecodedImage,
+        images: Vec<StagedImage>,
+        restored: Option<usize>,
+    },
+    Variant(u32, Replacement),
+    MissingFoils {
+        arts: Vec<String>,
+        cross: bool,
     },
     Voices(Vec<(usize, Vec<u8>)>),
     Playing(usize, Vec<f32>, f64),
@@ -277,6 +288,7 @@ impl Session {
         if matches!(
             command,
             ApplyCardEdits { .. }
+                | ReplaceVariant { .. }
                 | LoadVariantVoicePlan { .. }
                 | RestoreVoice { .. }
                 | PickAudio { .. }
@@ -294,8 +306,81 @@ impl Session {
             } => CardOutput::Renamed(cards::rename_card_and_commit(
                 core, card_id, &name, restore,
             )?),
-            ApplyCardEdits { card_id, request } => {
+            ApplyCardEdits {
+                card_id,
+                mut request,
+                gains,
+                cross,
+            } => {
+                let mut arts = Vec::new();
+                for (art, action) in &request.foils {
+                    if matches!(action, atelier_core::foil::FoilAction::DonorArt(_))
+                        && atelier_core::foil::foil_requires_common_fallback(core, art, action)?
+                    {
+                        arts.push(art.clone());
+                    }
+                }
+                if !arts.is_empty() {
+                    return Ok(Output::Card(Box::new(CardOutput::MissingFoils {
+                        arts,
+                        cross,
+                    })));
+                }
+                if !gains.is_empty() {
+                    let slots = cards::slot_index(core, lookup(core, card_id)?)?;
+                    for (key, gain) in gains {
+                        let index = slots
+                            .iter()
+                            .position(|s| s.media_key == Some(key))
+                            .context("语音槽位已改变")?;
+                        let wem = match request.voices.remove(&key) {
+                            Some(bytes) => bytes,
+                            None => voice(core, card_id, index, false)?,
+                        };
+                        let template = voice(core, card_id, index, true)?;
+                        request.voices.insert(
+                            key,
+                            audio::encode_wav_with_gain_to_wem(dir, &wem, gain, &template)?,
+                        );
+                    }
+                }
+                if cross {
+                    let count = if request.images.is_empty()
+                        && request.field.is_none()
+                        && request.variant_fields.is_empty()
+                        && request.foils.is_empty()
+                        && request.voices.is_empty()
+                    {
+                        cross_server_transfer(core, CrossServerKind::Card(card_id))?
+                    } else {
+                        atelier_core::cross_server::transfer_card_edits(core, card_id, *request)?
+                    };
+                    return Ok(Output::Message(format!(
+                        "已向另一服务器导入 {count} 项更改"
+                    )));
+                }
                 CardOutput::Applied(cards::apply_card_edits(core, card_id, *request)?)
+            }
+            ReplaceVariant {
+                card_id,
+                group,
+                sync,
+                pending,
+            } => CardOutput::Variant(
+                group,
+                edits::replace_variant(core, card_id, group, sync, pending)?,
+            ),
+            RestoreFace {
+                card_id,
+                slot_index,
+            } => edits::stage_crop(core, card_id, slot_index, None)?,
+            LoadFace {
+                card_id,
+                slot_index,
+                pending,
+            } => {
+                let s = slot(core, card_id, slot_index)?;
+                CardOutput::source(edits::read_source(core, &s, pending.as_ref())?, false)
             }
             LoadSlotOriginal {
                 card_id,
@@ -356,15 +441,11 @@ impl Session {
                     CropSource::Png(ref png) => &read_png(png)?,
                     CropSource::Pixels(ref img) => img,
                 };
-                let mask = (s.kind == SlotKind::Header)
+                let mask = matches!(s.kind, SlotKind::Header | SlotKind::Crest)
                     .then(|| original_rgba(core, &s.asset))
                     .transpose()?;
                 let png = view.render(input, current.dimensions(), mask.as_ref())?;
-                CardOutput::Cropped {
-                    index: slot_index,
-                    image: preview(&read_png(&png)?),
-                    png,
-                }
+                edits::stage_crop(core, card_id, slot_index, Some(png))?
             }
             LoadVariantVoicePlan { card_id, group } => {
                 CardOutput::Voices(plan(core, card_id, group)?)
@@ -377,12 +458,13 @@ impl Session {
                 card_id,
                 slot_index,
                 pending_wem,
+                gain,
             } => {
                 let wem = match pending_wem {
                     Some(bytes) => bytes,
                     None => voice(core, card_id, slot_index, false)?,
                 };
-                let (wave, duration) = self.player.preview(dir, &wem)?;
+                let (wave, duration) = self.player.preview(dir, &wem, gain)?;
                 CardOutput::Playing(slot_index, wave, duration)
             }
             StopVoice => {
@@ -410,12 +492,6 @@ impl Session {
                 let wem =
                     audio::convert(dir, &wav_path, || voice(core, card_id, slot_index, true))?;
                 CardOutput::Voices(vec![(slot_index, wem)])
-            }
-            CrossServerImportCard(id) => {
-                let count = cross_server_transfer(core, CrossServerKind::Card(id))?;
-                return Ok(Output::Message(format!(
-                    "已向另一服务器导入 {count} 项更改"
-                )));
             }
             _ => anyhow::bail!("无效卡牌操作"),
         };

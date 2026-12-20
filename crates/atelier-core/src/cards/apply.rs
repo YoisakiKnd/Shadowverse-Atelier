@@ -179,16 +179,31 @@ impl Batch<'_> {
 pub fn apply_card_edits(
     ctx: &mut AtelierContext,
     card_id: i64,
-    mut request: CardApplyRequest,
+    request: CardApplyRequest,
 ) -> Result<CardApplyReport> {
     let lock = ctx.operation_lock.clone();
     let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let card = lookup(ctx, card_id)?;
     let scratch = tempfile::tempdir_in(&ctx.data_dir)?;
+    let (mut tx, report, updated) =
+        stage_card_edits(ctx, card_id, request, Transaction::new(scratch.path()))?;
+    tx.commit(|_| {})?;
+    if let Some(cards) = updated {
+        ctx.cards = cards;
+    }
+    Ok(report)
+}
+
+pub(crate) fn stage_card_edits(
+    ctx: &AtelierContext,
+    card_id: i64,
+    mut request: CardApplyRequest,
+    tx: Transaction,
+) -> Result<(Transaction, CardApplyReport, Option<Vec<CardEntry>>)> {
+    let card = lookup(ctx, card_id)?;
     let mut batch = Batch {
         ctx,
         owner: card_id.to_string(),
-        tx: Transaction::new(scratch.path()),
+        tx,
         staged: BTreeSet::new(),
     };
     if !request.images.is_empty() || request.voice_variant.is_some() {
@@ -242,16 +257,16 @@ pub fn apply_card_edits(
         .context("主表中缺少卡牌")?
         .name
         .clone();
-    batch.tx.commit(|_| {})?;
     let assets = batch.staged.into_iter().collect();
-    if let Some(cards) = updated {
-        ctx.cards = cards;
-    }
-    Ok(CardApplyReport {
-        card_id,
-        name,
-        assets,
-    })
+    Ok((
+        batch.tx,
+        CardApplyReport {
+            card_id,
+            name,
+            assets,
+        },
+        updated,
+    ))
 }
 pub fn rename_card_and_commit(
     ctx: &mut AtelierContext,

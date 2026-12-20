@@ -131,6 +131,12 @@ impl AtelierApp {
         if self.busy {
             return;
         }
+        if command.background() {
+            if self.worker.commands.send(command).is_err() {
+                self.disconnected();
+            }
+            return;
+        }
         self.reload_card = match &command {
             WorkerCommand::TransferPack {
                 action: PackAction::Import | PackAction::Restore,
@@ -427,10 +433,9 @@ impl eframe::App for AtelierApp {
 impl AtelierApp {
     fn card_view(&mut self, ui: &mut egui::Ui) {
         if let Some(command) = self.editor.show(ui, self.busy, self.state.server) {
-            if matches!(command, WorkerCommand::CrossServerImportCard(_)) {
-                let source = self.state.server.label();
+            if matches!(command, WorkerCommand::ApplyCardEdits { cross: true, .. }) {
                 self.confirm(
-                    format!("将{source}已写入的单卡配置导入另一服？待写入内容不参与传输。请先关闭两服游戏。"),
+                    "将当前卡牌更改（含待写入内容）导入另一服？将备份并写入目标服，来源服不变。请先关闭目标游戏。".into(),
                     command,
                 );
             } else if matches!(
@@ -442,7 +447,7 @@ impl AtelierApp {
             ) {
                 self.confirm(
                     format!(
-                        "还原「{}」的单卡配置？请先关闭游戏。",
+                        "还原「{}」的单卡配置并清除本卡待写入的调整？请先关闭游戏。",
                         self.editor.data.card.name
                     ),
                     command,

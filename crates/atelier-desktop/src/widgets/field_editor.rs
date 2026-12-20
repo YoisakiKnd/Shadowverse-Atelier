@@ -40,125 +40,135 @@ fn adjust(uv: &mut [f32], state: usize, pan: Vec2, scale: f32) {
     uv[0] = scale;
     uv[1] = height;
 }
-fn label(group: u32) -> String {
-    if group == 0 {
-        "基础卡面".into()
+fn aperture(rect: Rect, state: usize) -> Rect {
+    let [x, y, w, h] = if state == 2 {
+        [29., 52., 198., 149.]
     } else {
-        format!("异画 {group}")
-    }
+        [64., 49., 128., 154.]
+    };
+    Rect::from_min_size(
+        rect.min + vec2(x, y) * rect.width() / 256.,
+        vec2(w, h) * rect.width() / 256.,
+    )
 }
 
-pub fn show(ui: &mut Ui, editor: &mut CardEditor) {
-    if editor.data.card.typ != 1 {
-        return;
+pub struct FieldEditor {
+    group: u32,
+    before: Coordinates,
+    defaults: Coordinates,
+    value: Coordinates,
+    status: &'static str,
+}
+impl FieldEditor {
+    pub fn new(editor: &CardEditor, group: u32) -> Option<Self> {
+        let &(before, defaults) = editor.data.fields.get(&group)?.as_ref().ok()?;
+        let pending = if group == 0 {
+            editor.draft.field.as_ref()
+        } else {
+            editor.draft.variant_fields.get(&group)
+        };
+        Some(Self {
+            group,
+            before: pending.map_or(before, |p| p.before),
+            defaults,
+            value: pending.map_or(before, |p| p.after),
+            status: "拖动卡面调整位置",
+        })
     }
-    ui.add_space(12.);
-    let mut reset = false;
-    split_row(
-        ui,
-        38.,
-        |ui| {
-            ui.heading("随从战场取景");
-            egui::ComboBox::from_id_salt("field-choice")
-                .selected_text(label(editor.field_group))
-                .show_ui(ui, |ui| {
-                    for &group in editor.data.fields.keys() {
-                        ui.selectable_value(&mut editor.field_group, group, label(group));
-                    }
-                });
-            ui.weak("拖动卡面调整位置");
-        },
-        |ui| {
-            reset = pill_button(ui, "恢复默认取景").clicked();
-        },
-    );
-    let group = editor.field_group;
-    let Some(field) = editor.data.fields.get(&group) else {
-        return;
-    };
-    let &(before, defaults) = match field {
-        Ok(v) => v,
-        Err(e) => {
-            ui.weak(e);
-            return;
+    fn save(&mut self, editor: &mut CardEditor) {
+        let patch = edit(self.before, self.value);
+        if self.group == 0 {
+            editor.draft.field = patch;
+            if editor.draft.field.is_none() {
+                editor.draft.source_variant = None;
+            }
+        } else if let Some(patch) = patch {
+            editor.draft.variant_fields.insert(self.group, patch);
+        } else {
+            editor.draft.variant_fields.remove(&self.group);
         }
-    };
-    let pending = if group == 0 {
-        editor.draft.field.as_ref()
-    } else {
-        editor.draft.variant_fields.get(&group)
-    };
-    let mut value = pending.map_or(before, |e| e.after);
-    ui.columns(3, |cols| {
-        for (state, col) in cols.iter_mut().enumerate() {
-            card_frame(col).show(col, |ui| {
-                ui.strong(["进化前", "进化后", "超进化"][state]);
-                let size = ui.available_width().min(286.);
-                ui.set_width(ui.available_width());
-                let (rect, response) = ui
-                    .vertical_centered(|ui| {
-                        ui.allocate_exact_size(Vec2::splat(size), Sense::drag())
-                    })
-                    .inner;
-                ui.painter()
-                    .rect_filled(rect, 5, ui.visuals().extreme_bg_color);
-                let face = editor.data.slots.iter().position(|s| {
+        self.status = "取景已保存，点击“备份并替换”写入游戏。";
+    }
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        editor: &mut CardEditor,
+        index: usize,
+        live: Option<(egui::TextureId, Rect)>,
+    ) {
+        ui.heading("战场取景");
+        ui.columns(3, |cols| {
+            for (state, col) in cols.iter_mut().enumerate() {
+                col.strong(["常态", "进化", "超进化"][state]);
+                let size = col.available_width().min(256.);
+                let (rect, response) = col.allocate_exact_size(Vec2::splat(size), Sense::drag());
+                let bg = col.visuals().extreme_bg_color;
+                col.painter().rect_filled(rect, 0, bg);
+                let Some(face) = editor.data.slots.iter().position(|s| {
                     s.kind == SlotKind::Face
-                        && s.variant == group
+                        && s.variant == self.group
                         && s.state == u8::from(state != 0)
-                });
-                let uv = &mut value[state * 4..state * 4 + 4];
+                }) else {
+                    col.weak("无对应卡面");
+                    continue;
+                };
+                let target = aperture(rect, state);
+                let range = state * 4..state * 4 + 4;
+                let uv = &mut self.value[range.clone()];
                 let mut scale = uv[0];
-                ui.spacing_mut().slider_width = (size - 116.).max(65.);
-                let changed = toolbar_row(ui, CONTROL_H, |ui| {
-                    ui.add_enabled(
-                        face.is_some(),
+                col.label("取景范围");
+                col.spacing_mut().slider_width = size;
+                let changed = col
+                    .add(
                         egui::Slider::new(&mut scale, 0.1..=1.5)
                             .clamping(egui::SliderClamping::Edits)
                             .step_by(0.001)
-                            .text("范围"),
+                            .show_value(false),
                     )
-                    .changed()
-                });
-                let Some(index) = face else {
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "无对应卡面",
-                        egui::FontId::proportional(15.),
-                        ui.visuals().weak_text_color(),
-                    );
-                    return;
-                };
+                    .changed();
                 if response.dragged() || changed {
-                    adjust(uv, state, response.drag_delta() / size, scale);
+                    adjust(uv, state, response.drag_delta() / target.size(), scale);
+                    self.status = "取景已调整，点击保存取景。";
                 }
                 response.on_hover_cursor(egui::CursorIcon::Grab);
-                let source = viewport(uv, state);
-                let visible = source.intersect(Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)));
-                if visible.is_positive() {
-                    let target =
-                        egui::emath::RectTransform::from_to(source, rect).transform_rect(visible);
-                    ui.painter().image(
-                        editor.texture(index).id(),
-                        target,
-                        visible,
-                        egui::Color32::WHITE,
-                    );
+                if pill_button(col, "恢复默认位置").clicked() {
+                    uv.copy_from_slice(&self.defaults[range]);
+                    self.status = "取景已调整，点击保存取景。";
                 }
-            });
+                let unit = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
+                let (id, draw) = live
+                    .filter(|_| face == index)
+                    .unwrap_or((editor.texture(face).id(), unit));
+                let source = viewport(uv, state);
+                let visible = source.intersect(unit).intersect(draw);
+                if visible.is_positive() {
+                    let dst =
+                        egui::emath::RectTransform::from_to(source, target).transform_rect(visible);
+                    let tex =
+                        egui::emath::RectTransform::from_to(draw, unit).transform_rect(visible);
+                    col.painter().image(id, dst, tex, egui::Color32::WHITE);
+                }
+                if let Some((frame, outside)) = editor.frames.get(&state) {
+                    col.painter().image(outside.id(), rect, unit, bg);
+                    egui::Image::new(frame).paint_at(col, rect);
+                } else {
+                    col.weak("边框未下载");
+                }
+            }
+        });
+        if primary_pill_button(ui, "保存取景").clicked() {
+            self.save(editor);
         }
-    });
-    if reset {
-        value = defaults;
+        ui.colored_label(accent(ui), self.status);
     }
-    let patch = edit(before, value);
-    if group == 0 {
-        editor.draft.field = patch;
-    } else if let Some(patch) = patch {
-        editor.draft.variant_fields.insert(group, patch);
-    } else {
-        editor.draft.variant_fields.remove(&group);
+}
+
+pub fn restore(editor: &mut CardEditor, index: usize) {
+    let s = &editor.data.slots[index];
+    if let Some(mut fields) = FieldEditor::new(editor, s.variant) {
+        let range = if s.state == 0 { 0..4 } else { 4..12 };
+        fields.value[range.clone()].copy_from_slice(&fields.defaults[range]);
+        fields.save(editor);
     }
 }
 

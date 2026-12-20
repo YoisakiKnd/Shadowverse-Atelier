@@ -262,6 +262,23 @@ fn transfer_home(source: &AtelierContext, dest: &AtelierContext, id: u32) -> Res
 /// A separate, non-persisted profile keeps the caller's connection intact even
 /// if the other game disappears during import or the transfer fails midway.
 pub fn cross_server_transfer(ctx: &AtelierContext, kind: CrossServerKind) -> Result<usize> {
+    transfer(ctx, kind, None)
+}
+
+/// Include editor changes in the portable archive without committing the source transaction.
+pub fn transfer_card_edits(
+    ctx: &AtelierContext,
+    id: i64,
+    edits: crate::cards::CardApplyRequest,
+) -> Result<usize> {
+    transfer(ctx, CrossServerKind::Card(id), Some(edits))
+}
+
+fn transfer(
+    ctx: &AtelierContext,
+    kind: CrossServerKind,
+    edits: Option<crate::cards::CardApplyRequest>,
+) -> Result<usize> {
     let _guard = ctx.operation_lock.lock().unwrap_or_else(|e| e.into_inner());
     let server = match ctx.server {
         ServerMode::Cn => ServerMode::Global,
@@ -279,7 +296,11 @@ pub fn cross_server_transfer(ctx: &AtelierContext, kind: CrossServerKind) -> Res
         CrossServerKind::Card(id) => {
             let scratch = tempfile::tempdir_in(&ctx.base_data)?;
             let archive = scratch.path().join("changes.zip");
-            packs::export_card(ctx, id, &archive)?;
+            let mut tx = Transaction::new(scratch.path());
+            if let Some(request) = edits {
+                tx = crate::cards::stage_card_edits(ctx, id, request, tx)?.0;
+            }
+            packs::export_card(ctx, id, &archive, &tx)?;
             packs::import_cross(&mut dest, &archive)
         }
     }

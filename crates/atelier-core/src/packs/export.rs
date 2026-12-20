@@ -105,9 +105,10 @@ pub(super) fn write(
     ctx: &AtelierContext,
     rows: Vec<Record>,
     path: &Path,
-    cross: bool,
+    source: Option<&Transaction>,
     progress: &mut Progress<'_>,
 ) -> Result<usize> {
+    let cross = source.is_some();
     ensure!(
         path.extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("zip")),
@@ -124,7 +125,10 @@ pub(super) fn write(
         progress(0.8 * i as f32 / rows.len() as f32, &row.owner);
         let target = &asset(ctx, &row.name)?.path;
         let old = fs::read(&row.backup)?;
-        let current = fs::read(target)?;
+        let current = match source {
+            Some(tx) => tx.current(target)?,
+            None => fs::read(target)?,
+        };
         if current == old {
             continue;
         }

@@ -323,7 +323,7 @@ pub fn execute_pack_transfer(
             ctx,
             records(ctx, scope, single_card, false)?,
             archive()?,
-            false,
+            None,
             &mut progress,
         )?,
         PackAction::Import => {
@@ -341,12 +341,17 @@ const CARDS: PackScope = PackScope {
     homes: false,
     stages: false,
 };
-pub(crate) fn export_card(ctx: &AtelierContext, id: i64, path: &Path) -> Result<usize> {
+pub(crate) fn export_card(
+    ctx: &AtelierContext,
+    id: i64,
+    path: &Path,
+    tx: &Transaction,
+) -> Result<usize> {
     export::write(
         ctx,
         records(ctx, CARDS, Some(id), true)?,
         path,
-        true,
+        Some(tx),
         &mut |_, _| {},
     )
 }

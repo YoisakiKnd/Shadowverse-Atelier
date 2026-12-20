@@ -51,7 +51,12 @@ impl Picker {
                     .pick_file()
                     .await
             }
-            Self::Audio => dialog.add_filter("语音", &["wem", "wav"]).pick_file().await,
+            Self::Audio => {
+                dialog
+                    .add_filter("语音", &["wem", "mp3", "wav"])
+                    .pick_file()
+                    .await
+            }
             Self::CardExport(id) => {
                 dialog
                     .add_filter("ZIP", &["zip"])
@@ -145,6 +150,37 @@ pub enum WorkerCommand {
     },
     WakeImages,
     OpenCard(i64),
+    LoadFoilPreview {
+        card_id: i64,
+        slot_index: usize,
+        art: String,
+        action: atelier_core::foil::FoilAction,
+        pending_face_png: Option<Vec<u8>>,
+        reply: Sender<Result<FoilFrames, String>>,
+        active: std::sync::Weak<()>,
+    },
+    LoadWave {
+        card_id: i64,
+        slot_index: usize,
+        pending_wem: Option<Vec<u8>>,
+        reply: Sender<Result<Vec<f32>, String>>,
+    },
+    SetVoiceGain(u16),
+    ReplaceVariant {
+        card_id: i64,
+        group: u32,
+        sync: bool,
+        pending: std::collections::BTreeMap<String, Vec<u8>>,
+    },
+    RestoreFace {
+        card_id: i64,
+        slot_index: usize,
+    },
+    LoadFace {
+        card_id: i64,
+        slot_index: usize,
+        pending: Option<Vec<u8>>,
+    },
     LoadSlotOriginal {
         card_id: i64,
         slot_index: usize,
@@ -168,6 +204,8 @@ pub enum WorkerCommand {
     ApplyCardEdits {
         card_id: i64,
         request: Box<CardApplyRequest>,
+        gains: std::collections::BTreeMap<atelier_audio::pck::MediaKey, u16>,
+        cross: bool,
     },
     LoadVariantVoicePlan {
         card_id: i64,
@@ -177,6 +215,7 @@ pub enum WorkerCommand {
         card_id: i64,
         slot_index: usize,
         pending_wem: Option<Vec<u8>>,
+        gain: u16,
     },
     StopVoice,
     ConvertVoiceWav {
@@ -188,12 +227,20 @@ pub enum WorkerCommand {
         card_id: i64,
         slot_index: usize,
     },
-    CrossServerImportCard(i64),
     PickImage,
     PickAudio {
         card_id: i64,
         slot_index: usize,
     },
+}
+
+impl WorkerCommand {
+    pub fn background(&self) -> bool {
+        matches!(
+            self,
+            Self::LoadWave { .. } | Self::LoadFoilPreview { .. } | Self::SetVoiceGain(_)
+        )
+    }
 }
 
 #[derive(Default)]
@@ -330,6 +377,13 @@ impl Worker {
                     };
                     let result = match command {
                         WorkerCommand::WakeImages => continue,
+                        job if job.background() => {
+                            if let Some(session) = &mut session {
+                                session.preview(job);
+                            }
+                            reporter.ctx.request_repaint();
+                            continue;
+                        }
                         WorkerCommand::Bootstrap if session.is_none() => {
                             reporter.send(WorkerEvent::FontsReady(fonts::install(&reporter.ctx)));
                             Session::open(data.clone(), &reporter).and_then(|opened| {
