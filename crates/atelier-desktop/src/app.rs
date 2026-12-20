@@ -25,16 +25,6 @@ pub enum Route {
     Homes,
     HomeEditor(u32),
 }
-impl Route {
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Home => "影之工坊",
-            Self::Library | Self::CardEditor(_) => "卡牌工坊",
-            Self::Stages | Self::StageEditor(_) => "战斗背景",
-            Self::Homes | Self::HomeEditor(_) => "主界面",
-        }
-    }
-}
 #[derive(Default)]
 pub struct Navigation(Vec<Route>);
 impl Navigation {
@@ -78,6 +68,7 @@ pub struct AtelierApp {
     transition: RouteTransition,
     reload_card: Option<i64>,
     pub nav: Navigation,
+    pub hero: crate::views::home::Hero,
     pub library: Library,
     editor: CardEditor,
     pub covers: [Option<egui::TextureHandle>; 4],
@@ -109,6 +100,7 @@ impl AtelierApp {
             reload_card: None,
             transition: Default::default(),
             nav: Default::default(),
+            hero: Default::default(),
             library: Default::default(),
             editor: Default::default(),
             state: Default::default(),
@@ -361,25 +353,23 @@ impl AtelierApp {
             }
         }
     }
+    pub fn editing(&self) -> bool {
+        matches!(
+            self.nav.current(),
+            Route::CardEditor(_) | Route::StageEditor(_) | Route::HomeEditor(_)
+        )
+    }
     fn header(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("navigation")
             .show_separator_line(false)
-            .exact_height(68.)
+            .exact_height(66.)
             .frame(
                 egui::Frame::new()
                     .fill(ctx.style().visuals.panel_fill)
                     .inner_margin(egui::Margin::symmetric(24, 0)),
             )
             .show(ctx, |ui| {
-                toolbar_row(ui, 68., |ui| {
-                    let compact = ui.available_width() < 860.;
-                    if compact {
-                        ui.spacing_mut().item_spacing.x = 6.;
-                    }
-                    let editing = matches!(
-                        self.nav.current(),
-                        Route::CardEditor(_) | Route::StageEditor(_) | Route::HomeEditor(_)
-                    );
+                toolbar_row(ui, 66., |ui| {
                     if self.nav.current() != Route::Home
                         && ui
                             .add_enabled_ui(!self.busy, |ui| pill_button(ui, "‹ 返回"))
@@ -398,38 +388,9 @@ impl AtelierApp {
                         }
                     }
                     ui.label(RichText::new("影之工坊").strong().size(21.));
-                    let configurable = self.ready && !self.busy && !editing;
-                    ui.add_enabled_ui(configurable, |ui| self.server_switch(ui));
-                    badge(
-                        ui,
-                        if self.state.connected {
-                            "已连接"
-                        } else {
-                            "未连接"
-                        },
-                    );
-                    if self.busy {
-                        ui.spinner();
-                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_enabled_ui(self.ready && !self.busy, |ui| {
-                            if pill_button(ui, "诊断").clicked() {
-                                self.open_diagnostics();
-                            }
-                        });
                         let light = self.mode == ThemeMode::Light;
-                        if pill_button(
-                            ui,
-                            if compact {
-                                "主题"
-                            } else if light {
-                                "深色模式"
-                            } else {
-                                "浅色模式"
-                            },
-                        )
-                        .clicked()
-                        {
+                        if pill_button(ui, if light { "深色" } else { "浅色" }).clicked() {
                             self.mode = if light {
                                 ThemeMode::Dark
                             } else {
@@ -437,17 +398,22 @@ impl AtelierApp {
                             };
                             apply_theme(ctx, self.mode);
                         }
-                        ui.add_enabled_ui(configurable, |ui| {
-                            if primary_pill_button(ui, "设置").clicked() {
-                                self.open_settings();
-                            }
-                        });
-                        ui.add_enabled_ui(self.ready && !self.busy, |ui| {
-                            if pill_button(ui, if compact { "指南" } else { "使用指南" }).clicked()
-                            {
-                                self.dialogs.push(Dialog::Guide);
-                            }
-                        });
+                        let label = format!("{}模式", self.state.server.label());
+                        let button =
+                            egui::Button::new(RichText::new(label).size(13.)).corner_radius(6);
+                        if ui
+                            .add_enabled(self.ready && !self.busy, button)
+                            .on_hover_text("设置")
+                            .clicked()
+                        {
+                            self.open_settings();
+                        }
+                        ui.label(
+                            RichText::new("SHADOWVERSE ATELIER")
+                                .monospace()
+                                .size(12.)
+                                .color(accent(ui)),
+                        );
                     });
                 });
             });
@@ -460,7 +426,7 @@ impl eframe::App for AtelierApp {
 }
 impl AtelierApp {
     fn card_view(&mut self, ui: &mut egui::Ui) {
-        if let Some(command) = self.editor.show(ui, self.busy) {
+        if let Some(command) = self.editor.show(ui, self.busy, self.state.server) {
             if matches!(command, WorkerCommand::CrossServerImportCard(_)) {
                 let source = self.state.server.label();
                 self.confirm(
@@ -514,6 +480,9 @@ impl AtelierApp {
             return;
         }
         self.header(ctx);
+        if self.nav.current() != Route::Home {
+            self.hero.pause();
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(ctx.style().visuals.panel_fill))
             .show(ctx, |ui| {
@@ -538,7 +507,7 @@ impl AtelierApp {
                     ui.disable();
                 }
                 match self.nav.current() {
-                    Route::Library => self.library_view(ui),
+                    Route::Library => page_container(ui, 1320., |ui| self.library_view(ui)),
                     Route::CardEditor(_) => self.card_view(ui),
                     Route::Stages => page_container(ui, 1320., |ui| self.stages_view(ui)),
                     Route::StageEditor(id) => {
@@ -554,6 +523,17 @@ impl AtelierApp {
                             .show(ui, |ui| page_container(ui, 1320., |ui| self.home(ui)));
                     }
                 }
+                let rect = egui::Rect::from_min_size(
+                    ui.max_rect().min,
+                    egui::vec2(ui.max_rect().width(), 18.),
+                );
+                gradient(
+                    ui.painter(),
+                    rect,
+                    0.,
+                    ui.visuals().panel_fill.gamma_multiply(0.85),
+                    egui::Color32::TRANSPARENT,
+                );
             });
         if let Route::HomeEditor(id) = self.nav.current() {
             if self.dialogs.is_empty() && self.homes.picker {
@@ -639,6 +619,7 @@ fn gallery_and_modals_render_headlessly() -> anyhow::Result<()> {
                 ..Default::default()
             }],
             modified: [id].into(),
+            ..Default::default()
         });
         app.editor = CardEditor::new(&ctx, sample);
         for route in [
@@ -666,8 +647,8 @@ fn gallery_and_modals_render_headlessly() -> anyhow::Result<()> {
                         .iter()
                         .filter_map(|shape| {
                             if let egui::Shape::Text(text) = &shape.shape {
-                                let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
-                                if rect.center().y < 68. {
+                                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                                if rect.center().y < 66. {
                                     return Some((text.galley.text(), rect));
                                 }
                             }
@@ -675,10 +656,23 @@ fn gallery_and_modals_render_headlessly() -> anyhow::Result<()> {
                         })
                         .collect();
                     header.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
-                    assert!(header.len() >= 8, "{header:?}");
+                    let mut expected = vec![
+                        "影之工坊",
+                        "SHADOWVERSE ATELIER",
+                        "国服模式",
+                        if mode == ThemeMode::Light {
+                            "深色"
+                        } else {
+                            "浅色"
+                        },
+                    ];
+                    if route != Route::Home {
+                        expected.insert(0, "‹ 返回");
+                    }
+                    assert_eq!(header.iter().map(|v| v.0).collect::<Vec<_>>(), expected);
                     assert!(
                         header.iter().all(|(_, rect)| screen.contains_rect(*rect)
-                            && (rect.center().y - 34.).abs() <= 1.),
+                            && (rect.center().y - 33.).abs() <= 1.),
                         "{route:?} at {size:?}: {header:?}"
                     );
                     assert!(
@@ -784,6 +778,60 @@ fn workshop_routes_and_source_picker_render_headlessly() -> anyhow::Result<()> {
             screen.contains_rect(picker),
             "source picker overflow: {picker:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn hero_wakes_on_a_timer_only_while_visible() -> anyhow::Result<()> {
+    use std::time::{Duration, Instant};
+    let ctx = egui::Context::default();
+    let data = tempfile::tempdir()?;
+    let mut app = AtelierApp::new(&ctx, Some(data.path().to_owned()))?;
+    let start = Instant::now();
+    while app.busy {
+        app.poll(&ctx);
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(20),
+            "bootstrap timeout"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut time = 0.;
+    for (route, dialog) in [
+        (Route::Home, None),
+        (Route::Home, Some(Dialog::Settings)),
+        (Route::Library, None),
+        (Route::Stages, None),
+        (Route::Homes, None),
+        (Route::Home, None),
+    ] {
+        app.dialogs = dialog.into_iter().collect();
+        app.nav.visit(route);
+        let mut delay = Duration::ZERO;
+        for _ in 0..16 {
+            time += 0.05;
+            let output = ctx.run(
+                egui::RawInput {
+                    time: Some(time),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1024., 680.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| app.render(ctx),
+            );
+            delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        if route == Route::Home && dialog.is_none() {
+            assert!(
+                !delay.is_zero() && delay <= Duration::from_millis(51),
+                "{delay:?}"
+            );
+        } else {
+            assert_eq!(delay, Duration::MAX, "{route:?}");
+        }
     }
     Ok(())
 }

@@ -142,7 +142,12 @@ impl CardEditor {
             },
         }
     }
-    fn actions(&mut self, ui: &mut Ui, cmd: &mut Option<WorkerCommand>) {
+    fn actions(
+        &mut self,
+        ui: &mut Ui,
+        cmd: &mut Option<WorkerCommand>,
+        server: atelier_core::profiles::ServerMode,
+    ) {
         let card = &self.data.card;
         let clean = self.counts() == [0; 4];
         let name_width =
@@ -185,9 +190,11 @@ impl CardEditor {
             })
             .response
             .on_disabled_hover_text("请先写入或清空待写入更改");
-            if primary_pill_button(ui, "跨服导入").clicked() {
-                *cmd = Some(WorkerCommand::CrossServerImportCard(card.id));
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if primary_pill_button(ui, super::cross_server_label(server)).clicked() {
+                    *cmd = Some(WorkerCommand::CrossServerImportCard(card.id));
+                }
+            });
         });
     }
     fn slots(&mut self, ui: &mut Ui) {
@@ -293,7 +300,12 @@ impl CardEditor {
             });
         }
     }
-    pub fn show(&mut self, ui: &mut Ui, busy: bool) -> Option<WorkerCommand> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        busy: bool,
+        server: atelier_core::profiles::ServerMode,
+    ) -> Option<WorkerCommand> {
         let mut cmd = None;
         if busy {
             ui.disable();
@@ -340,7 +352,7 @@ impl CardEditor {
             .id_salt(("editor", self.data.card.id))
             .show(ui, |ui| {
                 page_container(ui, 1320., |ui| {
-                    self.actions(ui, &mut cmd);
+                    self.actions(ui, &mut cmd, server);
                     self.slots(ui);
                     field_editor::show(ui, self);
                     voice_panel::show(ui, self, &mut cmd);

@@ -52,12 +52,22 @@ impl CardSummary {
 pub struct LibraryData {
     pub cards: Vec<CardSummary>,
     pub modified: BTreeSet<i64>,
+    pub pack_names: Vec<String>,
 }
 pub fn library(core: &AtelierContext) -> Result<LibraryData> {
     if core.persistent.is_none() {
         return Ok(LibraryData::default());
     }
+    // Include hidden aliases: their packs are searchable on the visible card.
+    let mut packs: Vec<_> = core.cards.iter().map(|c| (c.pack_id, &c.pack)).collect();
+    packs.sort_by_key(|(id, _)| *id);
+    let mut seen = BTreeSet::new();
     Ok(LibraryData {
+        pack_names: packs
+            .into_iter()
+            .filter(|&(_, name)| !name.is_empty() && seen.insert(name))
+            .map(|(_, name)| name.clone())
+            .collect(),
         cards: core
             .cards
             .iter()

@@ -212,10 +212,7 @@ impl StageEditor {
 
 impl AtelierApp {
     pub fn stages_view(&mut self, ui: &mut Ui) {
-        toolbar_row(ui, 44., |ui| {
-            ui.label(RichText::new("战斗背景").size(34.).strong());
-            badge(ui, &format!("{} 个场地", self.stages.entries.len()));
-        });
+        ui.label(RichText::new("战斗背景").size(34.).strong());
         let tiles: Vec<_> = self
             .stages
             .entries
@@ -225,7 +222,6 @@ impl AtelierApp {
                 name: format!("场地 {:02}", s.id),
                 available: true,
                 modified: s.modified,
-                voice: false,
             })
             .collect();
         if tiles.is_empty() && !self.busy {
@@ -246,14 +242,14 @@ impl AtelierApp {
         self.workshop_header(
             ui,
             &format!("场地 {id:02}"),
-            "还原原始背景",
+            "还原背景",
             self.stages.editor.status.has_backup,
             WorkerCommand::RestoreStage(id),
             WorkerCommand::CrossServerImportStage(id),
         );
         let editor = &mut self.stages.editor;
         let valid = editor.dirty && editor.texture.is_some() && editor.recipe.check().is_ok();
-        let apply = apply_bar(ui, "应用并写入背景", valid, self.busy);
+        let apply = apply_bar(ui, "备份并替换", valid, self.busy);
         let mut pick = false;
         ui.columns(2, |cols| {
             let left = &mut cols[0];

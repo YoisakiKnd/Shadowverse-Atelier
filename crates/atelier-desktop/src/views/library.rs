@@ -1,5 +1,5 @@
 use crate::{
-    motion::{zoom_uv, ModalTransition, TileMotion},
+    motion::{zoom_uv, TileMotion},
     theme::*,
     worker::{CardSummary, GalleryImage, LibraryData, Worker, WorkerCommand},
 };
@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-const PAGE: usize = 40;
+const PAGE: usize = 36;
 const THUMBS: usize = 180;
 pub const JOBS: [&str; 8] = [
     "中立",
@@ -30,6 +30,7 @@ struct Filters {
     job: BTreeSet<i64>,
     rarity: BTreeSet<i64>,
     modified: bool,
+    unmodified: bool,
     variants: bool,
     packs: BTreeSet<String>,
 }
@@ -44,10 +45,17 @@ impl Filters {
         let q = self.query.trim();
         let accepts = |set: &BTreeSet<i64>, x| set.is_empty() || set.contains(&x);
         accepts(&self.cost, c.cost.min(8))
-            && accepts(&self.kind, if c.typ == 4 { 3 } else { c.typ })
+            && accepts(
+                &self.kind,
+                match c.typ {
+                    4 => 2,
+                    2 | 3 => 3,
+                    other => other,
+                },
+            )
             && accepts(&self.job, c.job)
             && accepts(&self.rarity, c.rar)
-            && (!self.modified || modified(c, ids))
+            && (self.modified == self.unmodified || modified(c, ids) == self.modified)
             && (!self.variants || c.variants)
             && (self.packs.is_empty() || packs(c).any(|p| self.packs.contains(p)))
             && (q.is_empty()
@@ -56,7 +64,7 @@ impl Filters {
                 || c.catalog_names.iter().any(|n| n.contains(q))
                 || c.catalog_ids.iter().any(|id| id.to_string().contains(q)))
     }
-    fn sidebar(&mut self, ui: &mut Ui, options: &BTreeSet<String>) {
+    fn sidebar(&mut self, ui: &mut Ui, options: &[String]) {
         split_row(
             ui,
             36.,
@@ -86,6 +94,10 @@ impl Filters {
                 }
             }
         }
+        ui.checkbox(
+            &mut self.variants,
+            RichText::new("仅显示拥有异画的卡牌").strong(),
+        );
         section(ui, "费用");
         let gap = 5.;
         let width = ((ui.available_width() - 4. * gap) / 5.).floor();
@@ -117,13 +129,13 @@ impl Filters {
                 check(ui, set, &(i as i64 + first), label);
             }
         }
-        section(ui, "快捷筛选");
-        ui.checkbox(&mut self.modified, "仅看已修改");
-        ui.checkbox(&mut self.variants, "仅看含异画");
         section(ui, "卡包");
         for name in options {
             check(ui, &mut self.packs, name, name);
         }
+        section(ui, "修改状态");
+        ui.checkbox(&mut self.modified, "已修改的卡牌");
+        ui.checkbox(&mut self.unmodified, "未修改的卡牌");
     }
 }
 fn pagination(len: usize, page: usize) -> (usize, usize) {
@@ -136,6 +148,7 @@ struct GalleryCache {
     entries: VecDeque<(i64, Option<TextureHandle>)>,
     pending: BTreeSet<i64>,
     hovered: Option<(i64, f64)>,
+    preview_at: Option<(String, egui::Pos2)>,
     loading_hover: Option<i64>,
     hover: Option<(i64, Vec<(u8, TextureHandle)>)>,
 }
@@ -211,11 +224,12 @@ impl GalleryCache {
         let footer = Rect::from_min_max(banner.left_bottom() - vec2(7., 0.), rect.max);
         let mut clip = footer;
         clip.max.x -= if changed { 28. } else { 12. };
-        ui.painter_at(clip).text(
+        bold_text(
+            &ui.painter_at(clip),
             footer.left_center() + vec2(12., 0.),
             egui::Align2::LEFT_CENTER,
             &card.name,
-            egui::FontId::proportional(15.),
+            15.,
             ui.visuals().strong_text_color(),
         );
         if changed {
@@ -230,28 +244,33 @@ impl GalleryCache {
         epoch: u64,
         card: Option<&CardSummary>,
     ) {
-        let Some(card) = card else {
-            self.hovered = None;
-            return;
-        };
         let now = ctx.input(|i| i.time);
-        if self.hovered.map(|x| x.0) != Some(card.id) {
-            self.hovered = Some((card.id, now));
+        if self.hovered.map(|x| x.0) != card.map(|c| c.id) {
+            self.hovered = card.map(|c| (c.id, now));
         }
-        let wait = 0.25 - (now - self.hovered.unwrap().1);
-        if wait > 0. {
-            ctx.request_repaint_after(Duration::from_secs_f64(wait));
-            return;
-        }
-        let Some((_, images)) = self.hover.as_ref().filter(|(id, _)| *id == card.id) else {
-            if self.loading_hover.is_none()
+        let mut visible = false;
+        if let Some(card) = card {
+            let wait = 0.3 - (now - self.hovered.unwrap().1);
+            if wait > 0. {
+                let predicted = ctx.input(|i| i.predicted_dt);
+                ctx.request_repaint_after(Duration::from_secs_f64(wait + f64::from(predicted)));
+            } else if self.hover.as_ref().is_some_and(|(id, _)| *id == card.id) {
+                if let Some(pointer) = ctx.pointer_hover_pos() {
+                    self.preview_at = Some((card.name.clone(), pointer));
+                    visible = true;
+                }
+            } else if self.loading_hover.is_none()
                 && worker.try_image(epoch, WorkerCommand::LoadCardHover { card_id: card.id })
             {
                 self.loading_hover = Some(card.id);
             }
+        }
+        let alpha = ctx.animate_bool_with_time(egui::Id::new("card-hover-opacity"), visible, 0.16);
+        if !visible && alpha <= 0. {
+            self.preview_at = None;
             return;
-        };
-        let Some(pointer) = ctx.pointer_hover_pos() else {
+        }
+        let (Some((name, pointer)), Some((_, images))) = (&self.preview_at, &self.hover) else {
             return;
         };
         let screen = ctx.content_rect().shrink(10.);
@@ -266,8 +285,7 @@ impl GalleryCache {
             -width - 46.
         };
         let max = screen.max - vec2(width + 28., h + 106.);
-        let pos = (pointer + vec2(dx, 16.)).min(max).max(screen.min);
-        let alpha = ModalTransition::fade(ctx, egui::Id::new(("preview", card.id)), 0.16);
+        let pos = (*pointer + vec2(dx, 16.)).min(max).max(screen.min);
         egui::Area::new(egui::Id::new("card-hover"))
             .fade_in(false)
             .order(egui::Order::Tooltip)
@@ -278,7 +296,7 @@ impl GalleryCache {
                 ui.multiply_opacity(alpha);
                 modal_frame(ctx).inner_margin(12).show(ui, |ui| {
                     ui.set_width(width);
-                    ui.add(egui::Label::new(RichText::new(&card.name).strong()).truncate());
+                    ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
                     if images.is_empty() {
                         ui.weak("卡面尚未下载");
                     }
@@ -311,7 +329,7 @@ pub struct Library {
     filters: Filters,
     page: usize,
     data: LibraryData,
-    options: BTreeSet<String>,
+    scroll_to_top: bool,
     cache: GalleryCache,
     epoch: u64,
     pub dirty: bool,
@@ -320,19 +338,12 @@ impl Library {
     pub fn invalidate(&mut self) {
         self.cache = GalleryCache::default();
         self.data = LibraryData::default();
-        self.options.clear();
+        self.scroll_to_top = true;
         self.epoch += 1;
         self.dirty = true;
     }
     pub fn load(&mut self, data: LibraryData) {
-        self.options = data
-            .cards
-            .iter()
-            .flat_map(packs)
-            .filter(|p| !p.is_empty())
-            .cloned()
-            .collect();
-        self.filters.packs.retain(|p| self.options.contains(p));
+        self.filters.packs.retain(|p| data.pack_names.contains(p));
         self.data = data;
         self.dirty = false;
     }
@@ -357,31 +368,29 @@ impl Library {
     }
     pub fn show(&mut self, ui: &mut Ui, worker: &Worker) -> Option<i64> {
         let before = self.filters.clone();
+        ui.label(RichText::new("卡牌藏馆").size(34.).strong());
         egui::SidePanel::left("filters")
-            .exact_width(244.)
+            .exact_width(240.)
+            .show_separator_line(true)
             .resizable(false)
             .frame(egui::Frame::new().inner_margin(12))
             .show_inside(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("filter-list")
-                    .show(ui, |ui| self.filters.sidebar(ui, &self.options));
+                    .show(ui, |ui| self.filters.sidebar(ui, &self.data.pack_names));
             });
         let mut open = None;
         let mut hovered = None;
         egui::Frame::new().inner_margin(12).show(ui, |ui| {
-            let old = self.page;
+            ui.separator();
             let mut matches = vec![];
-            let pages = std::cell::Cell::new((0, 1));
-            let narrow = ui.available_width() < 590.;
-            let search = |ui: &mut Ui| {
-                let width = if narrow {
-                    ui.available_width().min(340.)
-                } else {
-                    (ui.available_width() * 0.4).min(340.)
-                };
-                styled_text_edit(ui, &mut self.filters.query, width, "搜索卡名或卡号");
+            let mut total = 1;
+            toolbar_row(ui, CONTROL_H, |ui| {
+                let width = (ui.available_width() - 162.).min(340.);
+                styled_text_edit(ui, &mut self.filters.query, width, "搜索卡牌名或编号");
                 if before != self.filters {
                     self.page = 0;
+                    self.scroll_to_top = true;
                 }
                 matches = self
                     .data
@@ -389,38 +398,15 @@ impl Library {
                     .iter()
                     .filter(|c| self.filters.accepts(c, &self.data.modified))
                     .collect();
-                pages.set(pagination(matches.len(), self.page));
-                badge(ui, &format!("{} 张", matches.len()));
-            };
-            let mut delta = 0_isize;
-            let pager = |ui: &mut Ui| {
-                let (page, total) = pages.get();
-                if ui
-                    .add_enabled_ui(page + 1 < total, |ui| pill_button(ui, "下一页"))
-                    .inner
-                    .clicked()
-                {
-                    delta = 1;
-                }
-                ui.label(format!("第 {} / {total} 页", page + 1));
-                if ui
-                    .add_enabled_ui(page > 0, |ui| pill_button(ui, "上一页"))
-                    .inner
-                    .clicked()
-                {
-                    delta = -1;
-                }
-            };
-            if narrow {
-                toolbar_row(ui, 38., search);
-                split_row(ui, 38., |_| {}, pager);
-            } else {
-                split_row(ui, 38., search, pager);
-            }
-            self.page = pages.get().0.saturating_add_signed(delta);
-            ui.add_space(6.);
+                (self.page, total) = pagination(matches.len(), self.page);
+                ui.colored_label(
+                    accent(ui),
+                    format!("{} 张 · {} / {total}", matches.len(), self.page + 1),
+                );
+            });
+            ui.separator();
             let mut scroll = egui::ScrollArea::vertical().id_salt("cards");
-            if old != self.page || before != self.filters {
+            if std::mem::take(&mut self.scroll_to_top) {
                 scroll = scroll.vertical_scroll_offset(0.);
             }
             scroll.show(ui, |ui| {
@@ -456,6 +442,29 @@ impl Library {
                         }
                     });
                 }
+                ui.separator();
+                toolbar_row(ui, CONTROL_H, |ui| {
+                    let old = self.page;
+                    if ui
+                        .add_enabled_ui(old > 0, |ui| pill_button(ui, "上一页"))
+                        .inner
+                        .clicked()
+                    {
+                        self.page -= 1;
+                    }
+                    ui.label(format!("第 {} / {total} 页", old + 1));
+                    if ui
+                        .add_enabled_ui(old + 1 < total, |ui| pill_button(ui, "下一页"))
+                        .inner
+                        .clicked()
+                    {
+                        self.page += 1;
+                    }
+                    if old != self.page {
+                        self.scroll_to_top = true;
+                        ui.ctx().request_repaint();
+                    }
+                });
             });
         });
         self.cache.preview(ui.ctx(), worker, self.epoch, hovered);
@@ -485,7 +494,7 @@ mod tests {
         let ids = BTreeSet::from([78]);
         let mut f = Filters {
             cost: [1, 8].into(),
-            kind: [3].into(),
+            kind: [2].into(),
             job: [5].into(),
             rarity: [4].into(),
             modified: true,
@@ -505,9 +514,12 @@ mod tests {
         assert!(!f.accepts(&c, &ids));
         c.variants = true;
         c.typ = 3;
+        assert!(!f.accepts(&c, &ids));
+        f.kind = [3].into();
         assert!(f.accepts(&c, &ids));
         c.typ = 2;
-        assert!(!f.accepts(&c, &ids));
+        assert!(f.accepts(&c, &ids));
+        f.kind = [2].into();
         c.typ = 4;
         c.job = 0;
         assert!(!f.accepts(&c, &ids));
@@ -523,8 +535,30 @@ mod tests {
         assert!(!f.accepts(&c, &ids));
     }
     #[test]
+    fn modification_filter_combinations_include_aliases() {
+        let card = CardSummary {
+            id: 1,
+            catalog_ids: vec![2],
+            ..Default::default()
+        };
+        for (modified, unmodified, yes, no) in [
+            (false, false, true, true),
+            (true, false, true, false),
+            (false, true, false, true),
+            (true, true, true, true),
+        ] {
+            let filters = Filters {
+                modified,
+                unmodified,
+                ..Default::default()
+            };
+            assert_eq!(filters.accepts(&card, &[2].into()), yes);
+            assert_eq!(filters.accepts(&card, &BTreeSet::new()), no);
+        }
+    }
+    #[test]
     fn last_page_is_clamped() {
-        for (n, p) in [(0, 1), (40, 1), (41, 2), (80, 2), (81, 3)] {
+        for (n, p) in [(0, 1), (36, 1), (37, 2), (72, 2), (73, 3)] {
             assert_eq!(pagination(n, 99), (p - 1, p));
         }
     }
@@ -584,6 +618,8 @@ mod tests {
             frame(0.1, vec![egui::Event::PointerMoved(pos)]);
             let popup = || ctx.memory(|m| m.area_rect(egui::Id::new("card-hover")));
             assert!(popup().is_none());
+            frame(0.39, vec![]);
+            assert!(popup().is_none());
             frame(0.4, vec![]);
             frame(0.45, vec![]);
             assert!(screen.contains_rect(popup().unwrap()));
@@ -599,6 +635,84 @@ mod tests {
             library.receive(&ctx, 0, GalleryImage::Thumb(last, Some(image())));
             assert!(library.cache.entries.is_empty());
         }
+    }
+    #[test]
+    fn bottom_pager_returns_to_first_row() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, ThemeMode::Light);
+        let worker = Worker::spawn(ctx.clone(), None).unwrap();
+        let mut library = Library::default();
+        library.load(LibraryData {
+            cards: (0..72)
+                .map(|id| CardSummary {
+                    id,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1024., 570.));
+        let mut frame = |events| {
+            ctx.run(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        library.show(ui, &worker);
+                    });
+                },
+            )
+        };
+        let top = |id: i64| {
+            ctx.read_response(egui::Id::new(("library-card", id)))
+                .unwrap()
+                .rect
+                .top()
+        };
+        let _ = frame(vec![]);
+        let _ = frame(vec![]);
+        let start = top(0);
+        let _ = frame(vec![
+            egui::Event::PointerMoved(screen.center()),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., -2000.),
+                modifiers: Default::default(),
+            },
+        ]);
+        for _ in 0..60 {
+            let _ = frame(vec![]);
+        }
+        let output = frame(vec![]);
+        assert!(top(0) < 0.);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "下一页" => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(screen.contains(pos));
+        for pressed in [true, false] {
+            let _ = frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        let _ = frame(vec![]);
+        assert_eq!(top(36), start);
+        assert_eq!(library.page, 1);
     }
     #[test]
     fn bounded_cache_promotes_reads() {

@@ -1,245 +1,311 @@
+mod title;
+
 use crate::{
     app::{AtelierApp, Route},
-    motion::{zoom_uv, TileMotion},
+    assets::{load_leader, IdleFrame},
+    motion::{hover_t, zoom_uv},
     theme::*,
     worker::WorkerCommand,
 };
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, FontId, Painter, Rect, RichText, Sense, Stroke,
-    TextureHandle, Ui,
+    self, pos2, vec2, Align2, Color32, FontId, Rect, Sense, TextureHandle, Ui, Vec2,
 };
+use std::sync::mpsc::Receiver;
 
-// Rounded vertical gradient. Use the same silhouette for the fallback and photo scrim.
-fn gradient(p: &Painter, rect: Rect, top: Color32, bottom: Color32) {
-    let mut mesh = egui::Mesh::default();
-    let height = rect.height();
-    for i in 0..=32 {
-        let t = i as f32 / 32.;
-        let y = height * (1. - (t * std::f32::consts::PI).cos()) * 0.5;
-        let d = (10. - y.min(height - y)).max(0.);
-        let inset = 10. - (100. - d * d).max(0.).sqrt();
-        let color = top.lerp_to_gamma(bottom, y / height);
-        for x in [rect.left() + inset, rect.right() - inset] {
-            mesh.colored_vertex(pos2(x, rect.top() + y), color);
-        }
-        if i > 0 {
-            let j = i * 2;
-            mesh.add_triangle(j - 2, j - 1, j);
-            mesh.add_triangle(j, j - 1, j + 1);
-        }
-    }
-    p.add(mesh);
+#[derive(Default)]
+pub struct Hero {
+    title: Option<title::Title>,
+    leader: Leader,
+    last: Option<f64>,
+    elapsed: f64,
+    offset: Vec2,
 }
 
-fn photo(ui: &Ui, rect: Rect, texture: &TextureHandle, focal_y: f32, t: f32, shift: egui::Vec2) {
-    let ratio = rect.aspect_ratio() / texture.aspect_ratio();
-    let size = vec2(ratio.min(1.), ratio.recip().min(1.));
-    let uv = Rect::from_min_size(pos2((1. - size.x) / 2., (1. - size.y) * focal_y), size);
-    egui::Image::from_texture(texture)
-        .uv(zoom_uv(uv, t).translate(shift * size))
-        .corner_radius(10)
-        .paint_at(ui, rect);
+#[derive(Default)]
+struct Leader {
+    decoder: Option<Receiver<IdleFrame>>,
+    frames: Vec<IdleFrame>,
+    texture: Option<TextureHandle>,
+    index: usize,
+    next: f64,
 }
-
-fn artwork(ui: &Ui, rect: Rect, portrait: Option<&TextureHandle>) {
-    let p = ui.painter_at(rect);
-    let dark = ui.visuals().dark_mode;
-    let colors = if dark {
-        [
-            Color32::from_rgb(28, 36, 61),
-            Color32::from_rgb(50, 66, 125),
-        ]
-    } else {
-        [
-            Color32::from_rgb(249, 251, 255),
-            Color32::from_rgb(208, 222, 255),
-        ]
-    };
-    gradient(&p, rect, colors[0], colors[1]);
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "ATELIER",
-        FontId::proportional(rect.width() / 3.7),
-        Color32::from_black_alpha(15),
-    );
-    let target = ui
-        .ctx()
-        .pointer_hover_pos()
-        .filter(|p| rect.contains(*p) && ui.rect_contains_pointer(rect))
-        .map_or(egui::Vec2::ZERO, |p| (p - rect.center()) / rect.size());
-    let follow = |axis, value| {
-        ui.ctx()
-            .animate_value_with_time(ui.id().with(axis), value, 0.18)
-    };
-    let offset = vec2(follow("hero-x", target.x), follow("hero-y", target.y));
-    if let Some(image) = portrait {
-        photo(ui, rect, image, 0.4, 1., -0.03 * offset);
-        return;
-    }
-    let unit = rect.height().min(rect.width() * 0.65);
-    let center = rect.center() + offset * 14.;
-    for r in [0.41, 0.47, 0.61] {
-        p.circle_stroke(
-            center,
-            unit * r,
-            Stroke::new(1_f32, Color32::from_white_alpha(165)),
-        );
-    }
-    // A fan of three foil cards with an inset rule and a four-point star.
-    for (index, angle) in [(-1., -0.32), (1., 0.32), (0., 0.)] {
-        let rotation = egui::emath::Rot2::from_angle(angle);
-        let point = |x, y| {
-            center
-                + unit
-                    * (vec2(index * 0.24, if index == 0. { -0.035 } else { 0.05 })
-                        + rotation * vec2(x, y))
-        };
-        for scale in [1., 0.90] {
-            let poly = [
-                (-0.203, -0.29),
-                (0.203, -0.29),
-                (0.203, 0.29),
-                (-0.203, 0.29),
-            ]
-            .map(|(x, y)| point(x * scale, y * scale));
-            let fill = if scale < 1. {
-                Color32::TRANSPARENT
-            } else if index == 0. {
-                accent(ui)
+impl Leader {
+    fn advance(&mut self, ui: &Ui, time: f64) -> f64 {
+        let decoder = self.decoder.get_or_insert_with(load_leader);
+        self.frames.extend(decoder.try_iter());
+        if self.frames.is_empty() {
+            return 0.05;
+        }
+        if time + 0.0001 >= self.next {
+            let previous = self.index;
+            if self.texture.is_none() {
+                self.next = time + self.frames[0].delay.as_secs_f64().max(0.016);
             } else {
-                Color32::from_rgb(134, 159, 255)
-            };
-            p.add(egui::Shape::convex_polygon(
-                poly.into(),
-                fill,
-                Stroke::new(1.3_f32, Color32::from_white_alpha(190)),
-            ));
-        }
-        for x in [-1., 1.] {
-            for y in [-1., 1.] {
-                p.add(egui::Shape::convex_polygon(
-                    vec![
-                        point(0., 0.),
-                        point(0.125 * x, 0.),
-                        point(0.036 * x, 0.045 * y),
-                        point(0., 0.18 * y),
-                    ],
-                    Color32::WHITE,
-                    Stroke::NONE,
+                while time + 0.0001 >= self.next {
+                    self.index = (self.index + 1) % self.frames.len();
+                    self.next += self.frames[self.index].delay.as_secs_f64().max(0.016);
+                }
+                if self.index == previous {
+                    return self.next - time;
+                }
+            }
+            let frame = &self.frames[self.index];
+            if let Some(tex) = self.texture.as_mut() {
+                tex.set(frame.image.clone(), egui::TextureOptions::LINEAR);
+            } else {
+                self.texture = Some(ui.ctx().load_texture(
+                    "00_idle",
+                    frame.image.clone(),
+                    egui::TextureOptions::LINEAR,
                 ));
             }
         }
+        self.next - time
+    }
+}
+
+fn watermark(ui: &Ui, hero: Rect, offset: Vec2, time: f64) {
+    let p = ui.painter_at(hero);
+    let ink = if ui.visuals().dark_mode {
+        Color32::from_rgba_unmultiplied(140, 170, 255, 22)
+    } else {
+        Color32::from_rgba_unmultiplied(56, 75, 127, 29)
+    };
+    // Scale a bounded glyph atlas, even on high-DPI displays.
+    let galley = p.layout_no_wrap(
+        "SHADOWVERSE ATELIER   ".into(),
+        FontId::proportional(100.),
+        ink,
+    );
+    let scale = (hero.width() / 400.).clamp(1.7, 5.);
+    let size = galley.size() * scale;
+    let mut x = hero.left() + offset.x - size.x * (time / 70.).fract() as f32;
+    if x > hero.left() {
+        x -= size.x;
+    }
+    while x < hero.right() {
+        let mut text = egui::Shape::galley(egui::Pos2::ZERO, galley.clone(), ink);
+        text.scale(scale);
+        text.translate(vec2(x, hero.center().y + offset.y - size.y * 0.5));
+        p.add(text);
+        x += size.x;
+    }
+    let mut fade = hero;
+    fade.min.y += hero.height() * 0.45;
+    fade.max.y -= hero.height() * 0.16;
+    gradient(&p, fade, 0., Color32::TRANSPARENT, ui.visuals().panel_fill);
+    p.rect_filled(
+        Rect::from_min_max(fade.left_bottom(), hero.max),
+        0,
+        ui.visuals().panel_fill,
+    );
+}
+
+fn orbit(ui: &Ui, hero: Rect) {
+    let p = ui.painter_at(hero);
+    let mut glow = egui::Mesh::default();
+    let mut line = Vec::new();
+    for i in 0..=96 {
+        let t = i as f32 / 96.;
+        let point = pos2(
+            hero.left() + hero.width() * t,
+            hero.bottom() - 1. - 8. * (1. - (2. * t - 1.).powi(2)),
+        );
+        line.push(point);
+        for (dy, alpha) in [(24., 0), (8., 22), (0., 62)] {
+            glow.colored_vertex(
+                point - vec2(0., dy),
+                Color32::from_rgba_unmultiplied(51, 93, 255, alpha),
+            );
+        }
+        if i > 0 {
+            for j in [3 * i, 3 * i + 1] {
+                glow.add_triangle(j - 3, j - 2, j);
+                glow.add_triangle(j - 2, j, j + 1);
+            }
+        }
+    }
+    p.add(glow);
+    p.add(egui::Shape::line(
+        line,
+        (1., accent(ui).gamma_multiply(0.42)),
+    ));
+}
+
+impl Hero {
+    pub fn pause(&mut self) {
+        self.last = None;
+    }
+    fn paint(
+        &mut self,
+        ui: &Ui,
+        hero: Rect,
+        active: bool,
+        fallback: Option<&TextureHandle>,
+    ) -> Rect {
+        let now = ui.input(|i| i.time);
+        let dt = if active {
+            (now - self.last.replace(now).unwrap_or(now)).clamp(0., 0.1)
+        } else {
+            self.pause();
+            0.
+        };
+        self.elapsed += dt;
+        let pointer = ui
+            .ctx()
+            .pointer_hover_pos()
+            .filter(|_| active && ui.rect_contains_pointer(hero));
+        let target = pointer.map_or(Vec2::ZERO, |p| {
+            (p - hero.center()) / hero.size() * vec2(32., 18.)
+        });
+        let ease = 1. - (-(dt as f32).min(0.04) / 0.086).exp();
+        self.offset += (target - self.offset) * ease;
+        watermark(ui, hero, self.offset, self.elapsed);
+        let width = (hero.width() * 0.512).min((hero.height() - 16.) * 620. / 415.);
+        let right = Rect::from_center_size(
+            hero.center() + vec2(hero.width() * 0.244, -5.),
+            vec2(width, width * 415. / 620.),
+        );
+        let mut wait = 0.05_f64;
+        if active {
+            wait = wait.min(self.leader.advance(ui, self.elapsed));
+        }
+        if let Some(tex) = self.leader.texture.as_ref().or(fallback) {
+            egui::Image::new(tex).paint_at(ui, right);
+            let mut fade = right;
+            fade.min.y += right.height() * 0.83;
+            gradient(
+                ui.painter(),
+                fade,
+                0.,
+                Color32::TRANSPARENT,
+                ui.visuals().panel_fill,
+            );
+        } else {
+            for radius in [0.33, 0.4, 0.46] {
+                ui.painter().circle_stroke(
+                    right.center(),
+                    right.height() * radius,
+                    (1., accent(ui).gamma_multiply(0.24)),
+                );
+            }
+        }
+        orbit(ui, hero);
+        let unit = (hero.width() * 0.088)
+            .clamp(84., 164.)
+            .min((hero.height() - 114.) / 2.06);
+        let glyphs = Rect::from_min_size(
+            pos2(hero.left() + 10., hero.center().y - unit * 1.03 - 19.),
+            vec2(2.08, 2.06) * unit,
+        );
+        ui.painter().text(
+            glyphs.left_top() - vec2(0., 16.),
+            Align2::LEFT_BOTTOM,
+            "SHADOWVERSE ATELIER",
+            FontId::monospace(12.),
+            accent(ui),
+        );
+        let moving = self
+            .title
+            .get_or_insert_with(|| title::Title::new(ui))
+            .paint(ui, glyphs, pointer, self.elapsed as f32, ease);
+        if active {
+            if moving || (target - self.offset).length_sq() > 0.01 {
+                wait = wait.min(1. / 60.);
+            }
+            // egui subtracts predicted_dt from delayed wakeups. Compensate so
+            // a short residual delay never turns into an immediate repaint loop.
+            ui.ctx()
+                .request_repaint_after_secs(wait.max(0.004) as f32 + ui.input(|i| i.predicted_dt));
+        }
+        Rect::from_min_size(
+            glyphs.left_bottom() + vec2(0., 22.),
+            vec2(hero.width() * 0.47, CONTROL_H),
+        )
     }
 }
 
 impl AtelierApp {
     pub fn home(&mut self, ui: &mut Ui) {
+        self.recovery_bar(ui);
         let height = ui.ctx().content_rect().height();
         let width = ui.available_width();
-        let h = (height * 0.48).clamp(280., 510.);
+        let h = (height * 0.56).clamp(300., 660.);
         let (hero, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
-        let split = hero.left() + width * 0.47;
-        artwork(
-            ui,
-            Rect::from_min_max(pos2(split, hero.top()), hero.max),
-            self.covers[3].as_ref(),
-        );
-        let size = (width * 0.076).clamp(52., 100.);
-        let status = if !self.ready && self.busy {
-            "正在读取工作区…".into()
-        } else if self.state.connected {
-            format!(
-                "已连接{}  ·  {} 张卡牌",
-                self.state.server.label(),
-                self.state.counts[0]
-            )
-        } else {
-            "尚未连接游戏，请在设置中选择游戏目录".into()
-        };
-        let lines = [
-            RichText::new("SHADOWVERSE ATELIER")
-                .monospace()
-                .color(accent(ui))
-                .size(16.),
-            RichText::new("影之工坊").size(size).strong(),
-            RichText::new(status).weak(),
-        ]
-        .map(|text| {
-            egui::WidgetText::from(text).into_galley(
-                ui,
-                Some(egui::TextWrapMode::Wrap),
-                split - hero.left() - 24.,
-                egui::TextStyle::Body,
-            )
-        });
-        let gap = ui.spacing().item_spacing.y;
-        let content_h = lines.iter().map(|line| line.size().y + gap).sum::<f32>() + CONTROL_H;
-        let mut origin = hero.left_center() + vec2(0., -content_h / 2.);
-        for line in lines {
-            let advance = line.size().y + gap;
-            ui.painter().galley(origin, line, ui.visuals().text_color());
-            origin.y += advance;
-        }
+        let active = self.dialogs.is_empty()
+            && ui.is_rect_visible(hero)
+            && !ui.input(|i| i.viewport().minimized == Some(true));
+        let controls = self.hero.paint(ui, hero, active, self.covers[3].as_ref());
         let mut controls = ui.new_child(
-            egui::UiBuilder::new().max_rect(Rect::from_min_max(origin, pos2(split, hero.bottom()))),
+            egui::UiBuilder::new()
+                .max_rect(controls)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
-        controls.add_enabled_ui(self.ready && !self.busy, |ui| {
-            if primary_pill_button(ui, "设置").clicked() {
-                self.open_settings();
-            }
-        });
+        if controls
+            .add_enabled_ui(self.ready && !self.busy, |ui| {
+                primary_pill_button(ui, "设置")
+            })
+            .inner
+            .clicked()
+        {
+            self.open_settings();
+        }
+        if !self.state.connected {
+            controls.colored_label(accent(ui), "请先在设置中选择游戏目录");
+        }
         ui.add_space(14.);
-        self.recovery_bar(ui);
-        let gap = 18.;
+        let gap = 20.;
         let card_w = ((width - 2. * gap) / 3.).floor();
-        let card_h = (height * 0.29).clamp(160., 300.);
+        let card_h = (height * 0.23).clamp(150., 245.);
         toolbar_row(ui, card_h, |ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for (i, route) in [Route::Library, Route::Stages, Route::Homes]
-                .into_iter()
-                .enumerate()
+            for (i, (route, label)) in [
+                (Route::Library, "卡牌 ↗"),
+                (Route::Stages, "背景 ↗"),
+                (Route::Homes, "主界面 ↗"),
+            ]
+            .into_iter()
+            .enumerate()
             {
-                let (r, response) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
+                let (rect, response) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
                 let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                let tile = TileMotion::paint(ui, r, &response, 10, false);
-                let r = tile.rect;
+                let t = hover_t(ui, response.id, response.hovered() || response.has_focus());
+                let rect = rect.translate(vec2(0., -3. * t));
                 let p = ui.painter();
-                if let Some(image) = &self.covers[i] {
-                    photo(
-                        ui,
-                        r,
-                        image,
-                        if i == 0 { 0.23 } else { 0.5 },
-                        tile.t,
-                        egui::Vec2::ZERO,
+                if t > 0. {
+                    p.rect_filled(
+                        rect.translate(vec2(0., 4. * t)),
+                        6,
+                        Color32::from_rgb(36, 74, 255).gamma_multiply(t),
                     );
+                }
+                if let Some(tex) = &self.covers[i] {
+                    let ratio = rect.aspect_ratio() / tex.aspect_ratio();
+                    let size = vec2(ratio.min(1.), ratio.recip().min(1.));
+                    let uv = Rect::from_min_size(
+                        pos2((1. - size.x) / 2., (1. - size.y) * [0.31, 0.5, 0.41][i]),
+                        size,
+                    );
+                    egui::Image::new(tex)
+                        .uv(zoom_uv(uv, t))
+                        .corner_radius(6)
+                        .paint_at(ui, rect);
                 } else {
-                    gradient(p, r, Color32::from_rgb(154, 186, 255), accent(ui));
+                    p.rect_filled(rect, 6, accent(ui));
                 }
                 gradient(
                     p,
-                    Rect::from_min_max(pos2(r.left(), r.top() + r.height() * 0.24), r.max),
+                    Rect::from_min_max(rect.min + vec2(0., card_h * 0.2), rect.max),
+                    6.,
                     Color32::TRANSPARENT,
-                    Color32::from_rgba_unmultiplied(4, 10, 32, 228),
+                    Color32::from_rgba_unmultiplied(16, 20, 29, 238),
                 );
-                tile.border(ui, false);
-                let caption = p.text(
-                    r.left_bottom() + vec2(18., -16.),
+                bold_text(
+                    p,
+                    rect.left_bottom() + vec2(24., -20.),
                     Align2::LEFT_BOTTOM,
-                    format!(
-                        "{} {}",
-                        self.state.counts[i],
-                        ["张卡牌", "个场地", "个主界面"][i]
-                    ),
-                    FontId::proportional(15.),
-                    Color32::WHITE,
-                );
-                p.text(
-                    caption.left_top() - vec2(0., 4.),
-                    Align2::LEFT_BOTTOM,
-                    format!("{}  ↗", route.title()),
-                    FontId::proportional(30.),
+                    label,
+                    30.,
                     Color32::WHITE,
                 );
                 if response.clicked() && !self.busy {
@@ -270,30 +336,39 @@ impl AtelierApp {
                 recovery.restored
             )
         };
-        card_frame(ui).show(ui, |ui| {
-            toolbar_row(ui, CONTROL_H, |ui| {
-                ui.label(status);
-                ui.add_enabled_ui(!self.busy, |ui| {
-                    if primary_pill_button(
-                        ui,
-                        if legacy {
-                            "迁移旧版更改"
-                        } else {
-                            "立即恢复"
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.submit(WorkerCommand::ReplayMaster {
-                            force: false,
-                            migrate: legacy,
+        card_frame(ui)
+            .stroke((1., accent(ui)))
+            .inner_margin(12)
+            .show(ui, |ui| {
+                split_row(
+                    ui,
+                    CONTROL_H,
+                    |ui| {
+                        ui.colored_label(accent(ui), status);
+                    },
+                    |ui| {
+                        ui.add_enabled_ui(!self.busy, |ui| {
+                            if primary_pill_button(
+                                ui,
+                                if legacy {
+                                    "迁移旧版更改"
+                                } else {
+                                    "检查并恢复"
+                                },
+                            )
+                            .clicked()
+                            {
+                                self.submit(WorkerCommand::ReplayMaster {
+                                    force: false,
+                                    migrate: legacy,
+                                });
+                            }
+                            if pending > 0 && danger_pill_button(ui, "强制重放").clicked() {
+                                self.confirm_force();
+                            }
                         });
-                    }
-                    if pending > 0 && danger_pill_button(ui, "强制重放").clicked() {
-                        self.confirm_force();
-                    }
-                });
+                    },
+                );
             });
-        });
     }
 }

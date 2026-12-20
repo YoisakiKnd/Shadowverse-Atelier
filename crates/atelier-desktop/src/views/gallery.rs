@@ -93,7 +93,6 @@ pub struct Tile {
     pub name: String,
     pub available: bool,
     pub modified: bool,
-    pub voice: bool,
 }
 
 pub fn grid(
@@ -111,7 +110,7 @@ pub fn grid(
     let gap = 16.;
     let w = (width + gap) / columns as f32 - gap;
     let h = w * if home { 268. / 440. } else { 9. / 16. };
-    let row = h + if home { 69. } else { 46. };
+    let row = h + if home { 58. } else { 46. };
     ui.spacing_mut().item_spacing = vec2(gap, gap);
     egui::ScrollArea::vertical()
         .id_salt(salt)
@@ -137,40 +136,16 @@ pub fn grid(
                         let cover = Rect::from_min_size(r.min, vec2(w, h)).shrink(3.);
                         cache.paint(ui, worker, tile.key, cover, motion.t);
                         let text = ui.visuals().text_color();
-                        let bottom = r.left_bottom();
-                        p.with_clip_rect(r.shrink(10.)).text(
-                            bottom + vec2(14., if home { -46. } else { -23. }),
-                            Align2::LEFT_CENTER,
-                            &tile.name,
-                            FontId::proportional(17.),
+                        let label =
+                            p.layout(tile.name.clone(), FontId::proportional(15.), text, w - 24.);
+                        let footer =
+                            Rect::from_min_max(r.min + vec2(12., h), r.max - vec2(12., 0.));
+                        p.with_clip_rect(footer.intersect(ui.clip_rect())).galley(
+                            footer.left_center() - vec2(0., label.size().y * 0.5),
+                            label,
                             text,
                         );
-                        if home {
-                            let label = if tile.available {
-                                "已下载"
-                            } else {
-                                "未下载"
-                            };
-                            for (i, badge) in [Some(label), tile.voice.then_some("含语音")]
-                                .into_iter()
-                                .flatten()
-                                .enumerate()
-                            {
-                                let b = Rect::from_min_size(
-                                    bottom + vec2(12. + i as f32 * 70., -31.),
-                                    vec2(62., 23.),
-                                );
-                                p.rect_filled(b, 12, ui.visuals().extreme_bg_color);
-                                p.text(
-                                    b.center(),
-                                    Align2::CENTER_CENTER,
-                                    badge,
-                                    FontId::proportional(13.),
-                                    text,
-                                );
-                            }
-                        }
-                        if tile.modified {
+                        if tile.modified && !home {
                             let b = Rect::from_min_size(r.min + vec2(12., 12.), vec2(68., 26.));
                             p.rect_filled(b, 13, accent(ui));
                             p.text(
@@ -236,9 +211,10 @@ impl AtelierApp {
         reset: WorkerCommand,
         cross: WorkerCommand,
     ) {
+        let label = super::cross_server_label(self.state.server);
         let width = ui.available_width()
             - pill_width(ui, restore)
-            - pill_width(ui, "跨服导入")
+            - pill_width(ui, label)
             - 2. * ui.spacing().item_spacing.x;
         split_row(
             ui,
@@ -247,7 +223,7 @@ impl AtelierApp {
                 row_label(ui, width, name, 32.);
             },
             |ui| {
-                if primary_pill_button(ui, "跨服导入").clicked() {
+                if primary_pill_button(ui, label).clicked() {
                     self.confirm(
                         format!(
                             "将{}已写入的「{name}」导入另一服？待写入内容不会传输。请先关闭两服游戏。",

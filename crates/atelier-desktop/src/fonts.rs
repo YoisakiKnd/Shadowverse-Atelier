@@ -74,6 +74,10 @@ fn chinese_font() -> Option<FontData> {
         })?;
         let mut data = FontData::from_owned(bytes);
         data.index = index;
+        // Align the ideographic centre of Hiragino Sans GB with egui's Latin baseline.
+        if path.ends_with("Hiragino Sans GB.ttc") {
+            data.tweak.y_offset_factor = 0.2;
+        }
         Some(data)
     })
 }

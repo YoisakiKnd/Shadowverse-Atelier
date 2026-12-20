@@ -1,7 +1,7 @@
 use super::gallery::{apply_bar, grid, Tile};
 use crate::{
     app::{AtelierApp, Route},
-    motion::{segmented_control, toggle_switch, ModalTransition},
+    motion::{segmented_control, ModalTransition},
     theme::*,
     worker::*,
 };
@@ -11,17 +11,12 @@ use eframe::egui::{self, vec2, RichText, Sense, Ui};
 #[derive(Default)]
 struct Filter {
     search: String,
-    downloaded: bool,
-    modified: bool,
-    voice: bool,
 }
 impl Filter {
     fn accepts(&self, item: &HomeEntry, exclude: Option<u32>) -> bool {
         let query = self.search.trim();
         exclude != Some(item.id)
-            && (item.available || (!self.downloaded && exclude.is_none()))
-            && (!self.voice || item.has_voice)
-            && (!self.modified || item.modified)
+            && (item.available || exclude.is_none())
             && (item.name.to_lowercase().contains(&query.to_lowercase())
                 || item.id.to_string().contains(query))
     }
@@ -50,10 +45,15 @@ impl Homes {
             .filter(|e| filter.accepts(e, target))
             .map(|e| Tile {
                 key: CoverKey::Home(e.id, true),
-                name: format!("{} · {}", e.name, e.id),
+                name: format!(
+                    "{} · {}{}{}",
+                    e.name,
+                    e.id,
+                    if e.modified { " · 已修改" } else { "" },
+                    if e.available { "" } else { " · 待下载" }
+                ),
                 modified: e.modified,
                 available: e.available,
-                voice: e.has_voice,
             })
             .collect()
     }
@@ -90,27 +90,11 @@ fn donor_button(
 
 impl AtelierApp {
     pub fn homes_view(&mut self, ui: &mut Ui) {
-        let f = &mut self.homes.filter;
-        let Filter {
-            downloaded,
-            modified,
-            voice,
-            search,
-        } = f;
-        let width = (ui.available_width() * 0.26).min(254.);
-        split_row(
-            ui,
-            44.,
-            |ui| {
-                ui.label(RichText::new("主界面").size(34.).strong());
-                styled_text_edit(ui, search, width, "搜索主界面名称或编号");
-            },
-            |ui| {
-                toggle_switch(ui, voice, "含语音");
-                toggle_switch(ui, modified, "仅看已修改");
-                toggle_switch(ui, downloaded, "仅看已下载");
-            },
-        );
+        ui.label(RichText::new("主界面").size(34.).strong());
+        ui.label("选择你在游戏中已拥有的主界面作为替换目标。列表展示本机游戏资源，拥有状态请以游戏内为准。");
+        ui.separator();
+        self.homes.filter.search(ui);
+        ui.separator();
         let tiles = self.homes.tiles(None);
         if tiles.is_empty() && !self.busy {
             ui.weak("没有符合条件的主界面。请检查筛选条件或游戏路径。");
@@ -184,7 +168,7 @@ impl AtelierApp {
         self.workshop_header(
             ui,
             &name,
-            "还原主界面",
+            "恢复原主界面",
             modified,
             WorkerCommand::RestoreHome(target),
             WorkerCommand::CrossServerImportHome(target),
@@ -194,49 +178,55 @@ impl AtelierApp {
             .entries
             .iter()
             .find(|e| Some(e.id) == self.homes.donor && e.id != target && e.available);
-        let apply = apply_bar(ui, "应用并写入主界面", donor.is_some(), self.busy);
-        egui::ScrollArea::vertical().id_salt("home-editor").show(ui, |ui| {
-            toolbar_row(ui,62.,|ui| {
-                ui.strong("替换为");
-                if let Some(src) = donor {
-                    if donor_button(ui, &self.worker, &mut self.cover_cache, src) {
-                        self.homes.sources.search.clear();
-                        self.homes.picker = true;
+        let apply = apply_bar(ui, "备份并写入", donor.is_some(), self.busy);
+        egui::ScrollArea::vertical()
+            .id_salt("home-editor")
+            .show(ui, |ui| {
+                toolbar_row(ui, 62., |ui| {
+                    ui.strong("替换为");
+                    if let Some(src) = donor {
+                        if donor_button(ui, &self.worker, &mut self.cover_cache, src) {
+                            self.homes.sources.search.clear();
+                            self.homes.picker = true;
+                        }
+                    } else {
+                        ui.weak("暂无可用来源，请先在游戏内下载其他主界面。");
                     }
-                } else {
-                    ui.weak("暂无可用来源，请先在游戏内下载其他主界面。");
-                }
-            });
-            ui.columns(2, |cols| {
-                toolbar_row(&mut cols[0],36.,|ui| {
-                    ui.strong("目标封面");
-                    let mut selected = usize::from(self.homes.original);
-                    segmented_control(ui,&mut selected,&["当前","原始"]);
-                    self.homes.original = selected == 1;
                 });
-                toolbar_row(&mut cols[1],36.,|ui| {
-                    ui.strong("选定来源封面");
-                });
-                let keys = [
-                    Some(CoverKey::Home(target, self.homes.original || !modified)),
-                    donor.map(|d| CoverKey::Home(d.id, true)),
-                ];
-                for (col, key) in cols.iter_mut().zip(keys) {
-                    let w = col.available_width();
-                    let (rect, _) = col.allocate_exact_size(vec2(w, w * 9. / 16.), Sense::hover());
-                    if let Some(key) = key {
-                        self.cover_cache.paint(col, &self.worker, key, rect,0.);
+                ui.columns(2, |cols| {
+                    toolbar_row(&mut cols[0], 36., |ui| {
+                        ui.strong("当前主界面");
+                        let mut selected = usize::from(self.homes.original);
+                        segmented_control(ui, &mut selected, &["当前", "原始"]);
+                        self.homes.original = selected == 1;
+                    });
+                    toolbar_row(&mut cols[1], 36., |ui| {
+                        ui.strong("替换预览");
+                    });
+                    let keys = [
+                        Some(CoverKey::Home(target, self.homes.original || !modified)),
+                        donor.map(|d| CoverKey::Home(d.id, true)),
+                    ];
+                    for (col, key) in cols.iter_mut().zip(keys) {
+                        let w = col.available_width();
+                        let (rect, _) =
+                            col.allocate_exact_size(vec2(w, w * 9. / 16.), Sense::hover());
+                        if let Some(key) = key {
+                            self.cover_cache.paint(col, &self.worker, key, rect, 0.);
+                        }
                     }
-                }
+                });
+                card_frame(ui).show(ui, |ui| {
+                    ui.label("完整静态构图预览，游戏内动作与粒子效果以实际显示为准。");
+                    ui.weak(if !voice {
+                        "目标没有独立主界面语音槽，本次仅替换画面。"
+                    } else if donor.is_some_and(|s| s.has_voice) {
+                        "将按目标的点击语音事件同步来源语音，并随画面一起备份。"
+                    } else {
+                        "来源没有已下载的独立主界面语音包，本次不生成角色语音。"
+                    });
+                });
             });
-            card_frame(ui).show(ui, |ui| {
-                ui.label("写入时会内嵌来源依赖，扁平化为单个 CAB，并按目标事件重绑定点击语音与字幕台词。");
-                if !voice || donor.is_some_and(|s| !s.has_voice) {
-                    ui.weak("目标或来源缺少独立语音包，无法同步点击语音。");
-                }
-                ui.weak("仅展示静态封面，暂不支持动态 Spine 骨骼预览。请在游戏中查看实际效果。");
-            });
-        });
         if let Some(d) = donor.filter(|_| apply) {
             self.confirm(
                 format!("确认用「{}」替换已拥有的「{name}」？请先关闭游戏。", d.name),
@@ -267,14 +257,9 @@ mod tests {
             assert!(filter.accepts(&item, None));
             assert!(!filter.accepts(&item, Some(1)));
         }
-        filter.downloaded = true;
-        assert!(!filter.accepts(&item, None));
         item.available = true;
         assert!(!filter.accepts(&item, Some(item.id)));
         assert!(filter.accepts(&item, Some(1)));
-        filter.modified = true;
-        assert!(!filter.accepts(&item, None));
-        item.modified = true;
         assert!(filter.accepts(&item, None));
         filter.search = "未命中".into();
         assert!(!filter.accepts(&item, None));

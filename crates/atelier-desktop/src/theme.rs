@@ -80,6 +80,41 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
     });
 }
 
+pub fn gradient(p: &egui::Painter, rect: egui::Rect, radius: f32, top: Color32, bottom: Color32) {
+    let mut mesh = egui::Mesh::default();
+    let steps = if radius > 0. { 32 } else { 1 };
+    for i in 0..=steps {
+        let t = (1. - (std::f32::consts::PI * i as f32 / steps as f32).cos()) * 0.5;
+        let y = rect.height() * t;
+        let d = (radius - y.min(rect.height() - y)).max(0.);
+        let inset = radius - (radius * radius - d * d).max(0.).sqrt();
+        for x in [rect.left() + inset, rect.right() - inset] {
+            mesh.colored_vertex(egui::pos2(x, rect.top() + y), top.lerp_to_gamma(bottom, t));
+        }
+        if i > 0 {
+            let j = 2 * i;
+            mesh.add_triangle(j - 2, j - 1, j);
+            mesh.add_triangle(j, j - 1, j + 1);
+        }
+    }
+    p.add(mesh);
+}
+
+// The CJK fallback is a regular face. Overstrike slightly for bold captions.
+pub fn bold_text(
+    p: &egui::Painter,
+    pos: egui::Pos2,
+    align: Align2,
+    text: &str,
+    size: f32,
+    color: Color32,
+) {
+    let galley = p.layout_no_wrap(text.to_owned(), FontId::proportional(size), color);
+    let origin = align.anchor_size(pos, galley.size()).min;
+    p.galley(origin, galley.clone(), color);
+    p.galley(origin + vec2((size / 26.).max(0.65), 0.), galley, color);
+}
+
 pub fn accent(ui: &Ui) -> Color32 {
     ui.visuals().selection.bg_fill
 }

@@ -2,7 +2,7 @@ pub mod card_editor;
 mod diagnostics;
 pub mod gallery;
 mod guide;
-mod home;
+pub mod home;
 pub mod homes;
 pub mod library;
 mod settings;
@@ -14,6 +14,14 @@ use crate::{
     worker::WorkerCommand,
 };
 use eframe::egui::{self, RichText};
+
+pub fn cross_server_label(server: atelier_core::profiles::ServerMode) -> &'static str {
+    use atelier_core::profiles::ServerMode;
+    match server {
+        ServerMode::Cn => "导入国际服",
+        ServerMode::Global => "导入国服",
+    }
+}
 
 impl AtelierApp {
     pub fn show_dialog(&mut self, ctx: &egui::Context) {
@@ -39,7 +47,14 @@ impl AtelierApp {
             }
             egui::ScrollArea::vertical()
                 .id_salt(dialog)
-                .max_height(ctx.content_rect().height() - 130.)
+                .max_height(
+                    ctx.content_rect().height()
+                        - if dialog == Dialog::Settings {
+                            196.
+                        } else {
+                            130.
+                        },
+                )
                 .show(ui, |ui| {
                     ui.add_enabled_ui(!self.busy, |ui| match dialog {
                         Dialog::Settings => self.settings(ui),
@@ -97,6 +112,9 @@ impl AtelierApp {
                         }
                     });
                 });
+            if dialog == Dialog::Settings {
+                ui.add_enabled_ui(!self.busy, |ui| self.settings_footer(ui));
+            }
         });
         if modal.should_close() && !self.busy && self.dialogs.last() == Some(&dialog) {
             self.dialogs.pop();

@@ -80,6 +80,7 @@ fn library_editor_and_dialogs_render_without_a_display() {
             library.load(LibraryData {
                 cards: vec![card()],
                 modified: [10734120].into(),
+                ..Default::default()
             });
             egui::CentralPanel::default().show(ctx, |ui| {
                 library.show(ui, &worker);
@@ -101,7 +102,7 @@ fn library_editor_and_dialogs_render_without_a_display() {
                     _ => Some(Modal::Discard),
                 };
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    editor.show(ui, false);
+                    editor.show(ui, false, atelier_core::profiles::ServerMode::Cn);
                 });
                 editor.modal(ctx, false);
                 assert_eq!(editor.counts(), [0; 4]);
