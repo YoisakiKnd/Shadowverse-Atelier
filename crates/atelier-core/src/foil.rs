@@ -15,9 +15,18 @@ use atelier_unity::{
 use image::{imageops, Rgba};
 use std::{collections::BTreeMap, fs, str::FromStr};
 
+pub mod native;
+mod preview;
+mod software;
+pub use preview::{
+    foil_preview_material, render_foil_preview, FoilPreviewBackend, FoilPreviewSequence,
+};
+pub use software::{render_layers_preview, Distortion, FoilLayer, FoilPreviewMaterial, Motion};
+
 const TEMPLATE: &str = "108641201";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FoilAction {
+    Current,
     Original,
     Common,
     CommonFrost,
@@ -28,6 +37,7 @@ impl FromStr for FoilAction {
     type Err = String;
     fn from_str(value: &str) -> std::result::Result<Self, String> {
         Ok(match value {
+            "current" => Self::Current,
             "original" => Self::Original,
             "common" => Self::Common,
             "common:frost" => Self::CommonFrost,
@@ -195,7 +205,7 @@ fn preset(props: &mut TreeValue, action: &FoilAction) -> Result<()> {
     }
     Ok(())
 }
-struct Material {
+pub struct Material {
     bundle: BundleArchive,
     cab: usize,
     file: SerializedFile,
@@ -203,7 +213,7 @@ struct Material {
     tree: TreeValue,
 }
 impl Material {
-    fn load(bundle: BundleArchive) -> Result<Self> {
+    pub fn load(bundle: BundleArchive) -> Result<Self> {
         let mut found = None;
         for (cab, e) in cabs(&bundle) {
             let file = SerializedFile::parse(&e.data)?;
@@ -268,6 +278,14 @@ pub fn effective_action(
     }
     Ok(action.clone())
 }
+pub fn foil_requires_common_fallback(
+    ctx: &AtelierContext,
+    art: &str,
+    action: &FoilAction,
+) -> Result<bool> {
+    Ok(effective_action(ctx, art, action)? != *action)
+}
+
 fn embed_texture(
     dst: &mut SerializedFile,
     bundle: &BundleArchive,
@@ -312,6 +330,9 @@ pub fn build_foil_replacement(
     let target = name(ctx, art)?;
     asset(ctx, &target)?;
     let action = effective_action(ctx, art, action)?;
+    if action == FoilAction::Current {
+        return Ok(fs::read(&asset(ctx, &target)?.path)?);
+    }
     if action == FoilAction::Original {
         return Ok(fs::read(original_path(ctx, &target)?)?);
     }
@@ -420,6 +441,24 @@ pub fn build_foil_replacement(
     }
     crypt(ctx, &target, &packed)
 }
+#[test]
+fn only_missing_donor_requires_fallback_without_game_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = AtelierContext::open(dir.path().into(), vec![]).unwrap();
+    for action in [
+        FoilAction::Current,
+        FoilAction::Original,
+        FoilAction::Common,
+        FoilAction::CommonFrost,
+        FoilAction::CommonSilk,
+    ] {
+        assert!(!foil_requires_common_fallback(&ctx, "123", &action).unwrap());
+    }
+    assert!(
+        foil_requires_common_fallback(&ctx, "123", &FoilAction::DonorArt("456".into())).unwrap()
+    );
+}
+
 #[test]
 fn wrapped_spacing() {
     for (i, (x, y, d)) in CENTERS.into_iter().enumerate() {

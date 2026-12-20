@@ -1,6 +1,7 @@
 //! Card catalog and editor. Slot numbers are zero-based, voice clip numbers are one-based.
 mod apply;
 mod modified;
+mod variant;
 mod voice;
 use crate::{
     card_layers::{layers, LayerRole},
@@ -18,12 +19,19 @@ use atelier_master::{
     master_memory::MasterMemory,
     schema::{CardMaster, CardResourceMaster, CardStyleResource},
 };
-use atelier_tex::{read_png, resize_lanczos3, write_png};
+use atelier_tex::{read_png, resize_lanczos3, write_png, RgbaImage};
 pub use modified::modified_card_ids;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+pub use variant::{
+    complete_variant_groups, load_variant_replacement, variant_field, VariantField, VariantGroup,
+    VariantImage, VariantReplacement,
+};
 pub(crate) use voice::VoiceResource;
-pub use voice::{variant_voice_plan, VariantVoicePlan, VoiceMatch};
+pub use voice::{
+    apply_wem_gain, load_variant_voice_plan, preview_wem_gain, variant_voice_plan,
+    LoadedVariantVoicePlan, VariantVoicePlan, VoiceMatch,
+};
 
 const HEADER: &str = "Card/Header/log_";
 const CREST: &str = "Card/IconCrest/CRT_";
@@ -347,6 +355,76 @@ fn selected(ctx: &AtelierContext, card_id: i64, art: &str, hover: bool) -> Resul
     );
     face_asset(ctx, art).context("未找到卡面")
 }
+/// The mask covers exactly the four-connected binary-alpha region at the centre.
+fn field_mask(frame: &RgbaImage) -> RgbaImage {
+    use std::collections::VecDeque;
+    let (w, h) = frame.dimensions();
+    let mut mask = RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 0]));
+    if w == 0 || h == 0 {
+        return mask;
+    }
+    let centre = (w / 2, h / 2);
+    let opaque = frame[centre][3] > 8;
+    let mut queue = VecDeque::from([centre]);
+    mask[centre][3] = 255;
+    while let Some((x, y)) = queue.pop_front() {
+        for p in [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ] {
+            if p.0 < w && p.1 < h && mask[p][3] == 0 && (frame[p][3] > 8) == opaque {
+                mask[p][3] = 255;
+                queue.push_back(p);
+            }
+        }
+    }
+    mask
+}
+
+pub fn load_field_frame(
+    ctx: &AtelierContext,
+    rarity: i64,
+    state: usize,
+) -> Result<(RgbaImage, RgbaImage)> {
+    let rarity = match rarity {
+        2 => "silver",
+        3 => "gold",
+        4 => "legend",
+        _ => "bronze",
+    };
+    let prefix = ["", "evol_", "super_evol_"]
+        .get(state)
+        .context("无效的战场状态")?;
+    let name = format!("Card/Frame/000/TexturesLow/frame2d_field_follower_{prefix}{rarity}");
+    let bundle = texture_io::load_bundle(ctx, &name)?;
+    for (_, cab) in crate::bundles::cabs(&bundle) {
+        let file = atelier_unity::SerializedFile::parse(&cab.data)?;
+        if let Some(&id) = crate::bundles::ids(&file, atelier_unity::ClassId::TEXTURE_2D).first() {
+            let frame = texture_io::TextureRef::read(&bundle, id, file.read_tree(id)?)?.rgba()?;
+            let mask = field_mask(&frame);
+            return Ok((frame, mask));
+        }
+    }
+    anyhow::bail!("缺少战场边框贴图 {name}")
+}
+
+#[test]
+fn field_mask_stops_at_ring_and_diagonal_gap() {
+    let mut frame = RgbaImage::from_fn(7, 7, |x, y| {
+        let ring = x.abs_diff(3).max(y.abs_diff(3)) == 2 && (x, y) != (1, 1);
+        image::Rgba([0, 0, 0, if ring { 9 } else { 8 }])
+    });
+    let mask = field_mask(&frame);
+    for (x, y, p) in mask.enumerate_pixels() {
+        let inside = x.abs_diff(3).max(y.abs_diff(3)) < 2;
+        assert_eq!(p.0, [255, 255, 255, if inside { 255 } else { 0 }]);
+    }
+    frame[(3, 3)][3] = 255;
+    assert_eq!(field_mask(&frame).pixels().filter(|p| p[3] > 0).count(), 1);
+}
+
 pub fn generate_card_header(
     ctx: &AtelierContext,
     card_id: i64,

@@ -4,7 +4,10 @@ use crate::{
     AtelierContext, Result,
 };
 use anyhow::{ensure, Context};
-use atelier_audio::pck;
+use atelier_audio::{
+    codec::{apply_wav_gain, ExternalTools},
+    pck,
+};
 use atelier_master::{
     catalog::{voice_label, CardEntry},
     master_memory::MasterMemory,
@@ -118,16 +121,52 @@ pub struct VoiceMatch {
     pub media: usize,
     pub label: String,
 }
-fn resolve(
+/// Decode once for preview. Slider changes can reuse this WAV with `apply_wav_gain`.
+pub fn preview_wem_gain(tools: &ExternalTools, wem: &[u8], gain: f32) -> Result<Vec<u8>> {
+    Ok(apply_wav_gain(&tools.decode_wem_to_wav(wem)?, gain)?)
+}
+
+pub fn apply_wem_gain(tools: &ExternalTools, wem: &[u8], gain: f32) -> Result<Vec<u8>> {
+    Ok(tools.convert_wav_to_wem(&preview_wem_gain(tools, wem, gain)?, wem)?)
+}
+
+/// WEM bytes keyed by the zero-based destination editor slot, ready for audition.
+pub struct LoadedVariantVoicePlan {
+    pub plan: VariantVoicePlan,
+    pub audio: BTreeMap<usize, Vec<u8>>,
+}
+
+pub fn load_variant_voice_plan(
     ctx: &AtelierContext,
-    voice: &str,
-    suffixes: &BTreeSet<&str>,
-) -> Result<BTreeMap<String, usize>> {
-    let data = fs::read(&asset(ctx, &pack(voice))?.path)?;
+    card: &CardEntry,
+    group: u32,
+) -> Result<LoadedVariantVoicePlan> {
+    load_for_slots(ctx, card, group, &slot_index(ctx, card)?)
+}
+
+pub(super) fn load_for_slots(
+    ctx: &AtelierContext,
+    card: &CardEntry,
+    group: u32,
+    slots: &[SlotDescriptor],
+) -> Result<LoadedVariantVoicePlan> {
+    let (plan, data) = plan_for_slots(ctx, card, group, slots)?;
+    ensure!(!plan.slots.is_empty(), "这组异画没有对应的语音");
+    let clips = pck::clip_media(&data);
+    let mut audio = BTreeMap::new();
+    for row in &plan.slots {
+        let wem = clips.get(&row.media).context("异画语音读取失败")?;
+        pck::validate_wem(wem)?;
+        audio.insert(row.slot, wem.clone());
+    }
+    Ok(LoadedVariantVoicePlan { plan, audio })
+}
+
+fn resolve(data: &[u8], voice: &str, suffixes: &BTreeSet<&str>) -> Result<BTreeMap<String, usize>> {
     let prefix = format!("Play_{voice}_");
     let events: Vec<_> = suffixes.iter().map(|s| format!("{prefix}{s}")).collect();
     let names: Vec<_> = events.iter().map(String::as_str).collect();
-    pck::event_media(&data, &names)
+    pck::event_media(data, &names)
         .into_iter()
         .map(|(event, n)| Ok((event[prefix.len()..].to_owned(), n.parse()?)))
         .collect()
@@ -145,14 +184,15 @@ pub fn variant_voice_plan(
     card: &CardEntry,
     group: u32,
 ) -> Result<VariantVoicePlan> {
-    plan_for_slots(ctx, card, group, &slot_index(ctx, card)?)
+    Ok(plan_for_slots(ctx, card, group, &slot_index(ctx, card)?)?.0)
 }
-pub(super) fn plan_for_slots(
+fn plan_for_slots(
     ctx: &AtelierContext,
     card: &CardEntry,
     group: u32,
     slots: &[SlotDescriptor],
-) -> Result<VariantVoicePlan> {
+) -> Result<(VariantVoicePlan, Vec<u8>)> {
+    ensure!(group > 0, "无效的异画分组");
     let face = variant_face(ctx, card, group)?;
     let voice = name(card);
     let variant = ctx
@@ -177,10 +217,15 @@ pub(super) fn plan_for_slots(
         .filter_map(|e| e.strip_prefix(&prefix))
         .collect();
     let mut by_clip = BTreeMap::new();
-    for (suffix, clip) in resolve(ctx, &voice, &suffixes)? {
+    for (suffix, clip) in resolve(
+        &fs::read(&asset(ctx, &pack(&voice))?.path)?,
+        &voice,
+        &suffixes,
+    )? {
         by_clip.entry(clip).or_insert(suffix);
     }
-    let other = resolve(ctx, &variant, &suffixes)?;
+    let data = fs::read(&asset(ctx, &pack(&variant))?.path)?;
+    let other = resolve(&data, &variant, &suffixes)?;
     let slots = slots
         .iter()
         .enumerate()
@@ -193,11 +238,14 @@ pub(super) fn plan_for_slots(
             })
         })
         .collect();
-    Ok(VariantVoicePlan {
-        voice,
-        variant,
-        slots,
-    })
+    Ok((
+        VariantVoicePlan {
+            voice,
+            variant,
+            slots,
+        },
+        data,
+    ))
 }
 
 #[test]

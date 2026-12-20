@@ -4,6 +4,7 @@ use eframe::egui::{self, vec2, Ui};
 
 pub fn label(action: &FoilAction) -> String {
     match action {
+        FoilAction::Current => "当前闪卡".into(),
         FoilAction::Original => "原版闪卡".into(),
         FoilAction::Common => "通用闪卡 · 花瓣金尘".into(),
         FoilAction::CommonFrost => "通用闪卡 · 冰霜气泡".into(),

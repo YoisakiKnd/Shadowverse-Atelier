@@ -36,6 +36,10 @@ fn format_header(fmt: &[u8]) -> Option<(u16, u16, u32)> {
 
 impl WavInfo {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
+        Self::parse_data(bytes).map(|(info, _)| info)
+    }
+
+    fn parse_data(bytes: &[u8]) -> Result<(Self, &[u8])> {
         validate_wem(bytes).map_err(|_| Error::Wav("RIFF/WAVE 文件头或长度错误"))?;
         let mut rest = &bytes[12..];
         let mut format = None;
@@ -48,7 +52,7 @@ impl WavInfo {
                 b"fmt " => format = Some(chunk),
                 b"data" => {
                     let fmt = format.ok_or(Error::Wav("data 前缺少 fmt"))?;
-                    return Self::from_pcm(fmt, size as u32);
+                    return Ok((Self::from_pcm(fmt, size as u32)?, chunk));
                 }
                 _ => {}
             }
@@ -83,6 +87,39 @@ impl WavInfo {
             duration_secs,
         })
     }
+}
+
+/// Apply a linear gain to interleaved PCM16 samples. Rebuild the RIFF header so
+/// optional chunks (including stale peak data) never become part of the signal.
+pub fn apply_wav_gain(wav_bytes: &[u8], gain: f32) -> Result<Vec<u8>> {
+    let (info, samples) = WavInfo::parse_data(wav_bytes)?;
+    if !gain.is_finite() {
+        return Err(Error::Wav("无效的音量增益"));
+    }
+    let gain = gain.clamp(0., 2.);
+    let align = info.channels * 2;
+    let rate = info
+        .sample_rate
+        .checked_mul(align.into())
+        .ok_or(Error::Wav("采样率过大"))?;
+    let size = samples.len() as u32;
+    let mut wav = Vec::with_capacity(44 + samples.len());
+    wav.extend(b"RIFF");
+    wav.extend((36 + size).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0");
+    wav.extend(info.channels.to_le_bytes());
+    wav.extend(info.sample_rate.to_le_bytes());
+    wav.extend(rate.to_le_bytes());
+    wav.extend(align.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(size.to_le_bytes());
+    for &pair in samples.as_chunks::<2>().0 {
+        // Math.round ties towards +infinity. Rust float-to-int casts saturate.
+        let value = i16::from_le_bytes(pair) as f32 * gain;
+        wav.extend(((value + 0.5).floor() as i16).to_le_bytes());
+    }
+    Ok(wav)
 }
 
 impl WemTemplateInfo {
@@ -275,12 +312,45 @@ mod tests {
     }
 
     #[test]
+    fn gain_stereo_clips_and_preserves_interleaving() {
+        let mut input = wav(2, 16, 2);
+        input.truncate(44);
+        input.extend(
+            [3i16, -3, 20000, -20000]
+                .into_iter()
+                .flat_map(i16::to_le_bytes),
+        );
+        assert_eq!(apply_wav_gain(&input, 1.).unwrap(), input);
+        for (gain, expected) in [
+            (0., [0; 4]),
+            (-1., [0; 4]),
+            (1.5, [5, -4, 30000, -30000]),
+            (2., [6, -6, i16::MAX, i16::MIN]),
+            (3., [6, -6, i16::MAX, i16::MIN]),
+        ] {
+            let result = apply_wav_gain(&input, gain).unwrap();
+            assert_eq!(&result[..44], &input[..44]);
+            assert_eq!(
+                result[44..],
+                expected
+                    .into_iter()
+                    .flat_map(i16::to_le_bytes)
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert!(apply_wav_gain(&input, f32::NAN).is_err());
+        assert!(apply_wav_gain(&wav(1, 8, 4), 1.).is_err());
+        assert!(apply_wav_gain(b"not RIFF", 1.).is_err());
+    }
+
+    #[test]
     fn wav_chunks_and_pcm_format() {
         let mut bytes = wav(1, 16, 8);
         bytes.splice(12..12, *b"JUNK\x01\0\0\0A\0");
         let size = (bytes.len() - 8) as u32;
         bytes[4..8].copy_from_slice(&size.to_le_bytes());
         assert_eq!(WavInfo::parse(&bytes).unwrap().num_frames, 8);
+        assert_eq!(apply_wav_gain(&bytes, 1.).unwrap(), wav(1, 16, 8));
         bytes[30] = 3;
         assert!(WavInfo::parse(&bytes).is_err());
         bytes[30] = 1;

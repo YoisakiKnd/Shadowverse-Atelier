@@ -194,15 +194,9 @@ pub fn apply_card_edits(
     if !request.images.is_empty() || request.voice_variant.is_some() {
         let slots = slot_index(ctx, card)?;
         if let Some(group) = request.voice_variant {
-            let plan = voice::plan_for_slots(ctx, card, group, &slots)?;
-            let clips = pck::clip_media(&fs::read(&asset(ctx, &voice::pack(&plan.variant))?.path)?);
-            ensure!(!plan.slots.is_empty(), "这组异画没有对应的语音");
-            for row in plan.slots {
-                let key = slots[row.slot].media_key.context("语音槽无效")?;
-                request
-                    .voices
-                    .entry(key)
-                    .or_insert(clips.get(&row.media).context("异画语音读取失败")?.clone());
+            for (slot, wem) in voice::load_for_slots(ctx, card, group, &slots)?.audio {
+                let key = slots[slot].media_key.context("语音槽无效")?;
+                request.voices.entry(key).or_insert(wem);
             }
         }
         for (name, edit) in std::mem::take(&mut request.images) {

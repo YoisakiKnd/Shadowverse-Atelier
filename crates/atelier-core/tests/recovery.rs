@@ -66,6 +66,52 @@ fn with_line(data: &[u8], key: &str, text: &str) -> Result<Vec<u8>> {
     Ok(rename::write_text_labels(&master, rows)?)
 }
 #[test]
+fn variant_replacement_keeps_framing_when_voice_pack_missing() -> Result<()> {
+    use atelier_core::cards::{load_variant_replacement, slot_index, VariantFace};
+    use atelier_master::index::Asset;
+    let tmp = tempfile::tempdir()?;
+    let mut ctx = connected(tmp.path(), SAMPLE)?;
+    let card = ctx.cards.iter().find(|c| c.id == CARD).unwrap();
+    let donor = "108641202";
+    let resource = 990000010;
+    ctx.style_faces
+        .entry((card.art.clone(), card.evo.clone()))
+        .or_default()
+        .insert(
+            5,
+            vec![VariantFace {
+                art: donor.into(),
+                variant: 0,
+                state: 0,
+                resource: Some(resource),
+                label: String::new(),
+            }],
+        );
+    for art in [card.art.as_str(), donor] {
+        for prefix in [
+            "Assets/_Wizard2Resources/Card/Textures/",
+            "Card/Header/log_",
+        ] {
+            let path = tmp.path().join(art);
+            fs::write(&path, [])?;
+            ctx.assets
+                .insert(format!("{prefix}{art}"), Asset { path, seed: 0 });
+        }
+    }
+    let target = Target::Resource(resource);
+    stage(&ctx, patch(SAMPLE, target, 0.5)?)?;
+    let slots = slot_index(&ctx, card)?;
+    let plan = load_variant_replacement(&ctx, card, &slots, 1, true)?;
+    assert_eq!(plan.images.len(), 2);
+    assert!(plan.voice.unwrap().is_err());
+    let field = plan.field.unwrap();
+    assert_eq!(field.before, fields(SAMPLE, Target::Card(CARD))?);
+    assert_eq!(field.default, fields(SAMPLE, target)?);
+    assert_eq!(field.after, [0.5; 12]);
+    Ok(())
+}
+
+#[test]
 fn card_rename_refreshes_catalog_and_restores_distinct_summon() -> Result<()> {
     use atelier_core::cards::{modified_card_ids, rename_card_and_commit};
     let tmp = tempfile::tempdir()?;

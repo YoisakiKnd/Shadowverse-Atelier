@@ -164,7 +164,8 @@ pub(crate) fn texture_dependency(
         return Ok(i);
     }
     for dep in dependencies(ctx, name)? {
-        if !ctx.assets.get(&dep).is_some_and(|a| a.path.is_file()) {
+        if dep == name || dep == "shader" || !ctx.assets.get(&dep).is_some_and(|a| a.path.is_file())
+        {
             continue;
         }
         let src = load_bundle(ctx, &dep)?;
